@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
 import { writeFileSync } from "fs";
 import path from "path";
+import { applyTagToUrl, buildAffiliateUrl, isAmazonUrl, withDisclosure } from "./amazon";
 import { ensureGeneratedImage, generatedDir, getDb, ownerId, saveDb, audit } from "./store";
 import { mockPinSvg } from "./image";
 import type { GenerateBrief, ImageAsset, Pin } from "./types";
@@ -240,8 +241,38 @@ export async function createPinsFromBrief(
 ): Promise<Pin[]> {
   const created: Pin[] = [];
   const count = Math.max(1, Math.min(10, brief.count || 1));
+  const batchId = randomUUID().slice(0, 6);
   for (let i = 0; i < count; i++) {
     const copy = await generateCopy(brief, i + Math.floor(Math.random() * 3));
+    // Resolve the pin destination and prepend the required affiliate disclosure.
+    let linkUrl = brief.linkUrl || null;
+    let finalDescription = copy.description;
+    const dest = brief.destinationType;
+    if (brief.affiliateProductId) {
+      const product = db.affiliateProducts.find((p) => p.id === brief.affiliateProductId);
+      if (product && dest === "amazon_direct") {
+        linkUrl = buildAffiliateUrl({
+          marketplace: product.marketplace,
+          asin: product.asin,
+          trackingId: db.amazon?.enabled ? db.amazon.trackingId : null,
+          subId: `pinpilot-${product.slug.slice(0, 24)}-${i + 1}`,
+        });
+      } else if (product) {
+        linkUrl = `/p/${product.slug}`;
+      }
+    } else if (brief.applyAmazonTag && linkUrl && isAmazonUrl(linkUrl) && db.amazon?.enabled && db.amazon.trackingId) {
+      linkUrl = applyTagToUrl(linkUrl, db.amazon.trackingId, `pinpilot-${brief.niche || "pin"}-${batchId}-${i + 1}`);
+    }
+    const isAmazonDest =
+      dest === "amazon_landing" ||
+      dest === "amazon_direct" ||
+      Boolean(linkUrl && (linkUrl.startsWith("/p/") || isAmazonUrl(linkUrl)));
+    if (isAmazonDest) {
+      finalDescription = withDisclosure(copy.description, {
+        enabled: db.amazon?.disclosureEnabled ?? true,
+        disclosureText: db.amazon?.disclosureText,
+      });
+    }
     const asset = await generateImageAsset({
       title: copy.title,
       topic: brief.topic,
@@ -257,9 +288,9 @@ export async function createPinsFromBrief(
       connectionId: brief.connectionId ?? db.connections.find((c) => c.status === "connected")?.id ?? null,
       boardId: brief.boardId ?? db.boards[0]?.id ?? null,
       title: copy.title,
-      description: copy.description,
+      description: finalDescription,
       altText: copy.altText,
-      linkUrl: brief.linkUrl || null,
+      linkUrl,
       keywords: copy.keywords,
       imageAssetId: asset.id,
       imageUrl: asset.url,
@@ -305,7 +336,13 @@ export async function regenerateCopyForPin(pinId: string): Promise<Pin | null> {
     Math.floor(Math.random() * 6)
   );
   pin.title = copy.title;
-  pin.description = copy.description;
+  pin.description =
+    pin.linkUrl && (pin.linkUrl.startsWith("/p/") || isAmazonUrl(pin.linkUrl))
+      ? withDisclosure(copy.description, {
+          enabled: db.amazon?.disclosureEnabled ?? true,
+          disclosureText: db.amazon?.disclosureText,
+        })
+      : copy.description;
   pin.altText = copy.altText;
   pin.keywords = copy.keywords;
   pin.ai.provider = copy.provider;

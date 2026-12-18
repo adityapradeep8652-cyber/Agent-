@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   BarChart3,
   CalendarClock,
+  PiggyBank,
   History,
   Inbox,
   LayoutDashboard,
@@ -21,6 +22,7 @@ const ITEMS = [
   { href: "/schedule", label: "Schedule", icon: CalendarClock, badge: "scheduled" as const },
   { href: "/boards", label: "Boards", icon: LayoutGrid },
   { href: "/analytics", label: "Analytics", icon: BarChart3 },
+  { href: "/affiliate", label: "Amazon Affiliate", icon: PiggyBank },
   { href: "/automation", label: "Automation", icon: Workflow },
   { href: "/history", label: "History", icon: History },
   { href: "/settings", label: "Settings", icon: Settings },

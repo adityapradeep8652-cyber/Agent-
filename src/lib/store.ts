@@ -44,6 +44,7 @@ export function getDb(): Db {
   if (existsSync(file)) {
     try {
       cache = JSON.parse(readFileSync(file, "utf8")) as Db;
+      if (migrateDb(cache)) saveDb(cache);
       return cache;
     } catch {
       // Corrupt file: fall through to a fresh seed rather than crashing.
@@ -91,6 +92,60 @@ export function audit(
 
 export function ownerId(): string {
   return OWNER_ID;
+}
+
+export function defaultAmazonSettings(): Db["amazon"] {
+  return {
+    enabled: false,
+    trackingId: "",
+    marketplace: "www.amazon.in",
+    disclosureEnabled: true,
+    disclosureText: "Paid link. As an Amazon Associate I earn from qualifying purchases.",
+  };
+}
+
+export function sampleAffiliateProducts(): Db["affiliateProducts"] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: "prod-seed-1",
+      name: "Sample product — replace with your first Amazon pick",
+      slug: "sample-product-replace-with-your-first-amazon-pick",
+      asin: "B0EXAMPLE1",
+      marketplace: "www.amazon.in",
+      productUrl: "https://www.amazon.in/dp/B0EXAMPLE1",
+      affiliateUrl: "https://www.amazon.in/dp/B0EXAMPLE1",
+      imageUrl: null,
+      blurb: "Demo listing. Add your Amazon Associates tracking ID in Settings, then add real products from Amazon.in product pages.",
+      clicks: 0,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "prod-seed-2",
+      name: "Sample kitchen gadget — replace me",
+      slug: "sample-kitchen-gadget-replace-me",
+      asin: "B0EXAMPLE2",
+      marketplace: "www.amazon.in",
+      productUrl: "https://www.amazon.in/dp/B0EXAMPLE2",
+      affiliateUrl: "https://www.amazon.in/dp/B0EXAMPLE2",
+      imageUrl: null,
+      blurb: "Second demo listing so the Affiliate page shows multiple products.",
+      clicks: 0,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+}
+
+/** Fills in fields added after the data file was first written. Returns true if changed. */
+function migrateDb(db: Db): boolean {
+  let changed = false;
+  if (!db.amazon) { db.amazon = defaultAmazonSettings(); changed = true; }
+  if (!Array.isArray(db.affiliateProducts)) { db.affiliateProducts = sampleAffiliateProducts(); changed = true; }
+  else if ((db.version ?? 1) < 2 && db.affiliateProducts.length === 0) { db.affiliateProducts = sampleAffiliateProducts(); changed = true; }
+  if ((db.version ?? 1) < 2) { db.version = 2; changed = true; }
+  return changed;
 }
 
 export function snapshotHash(pin: Pick<Pin, "title" | "description" | "altText" | "linkUrl" | "keywords" | "boardId" | "imageAssetId">): string {
@@ -360,7 +415,9 @@ function seedDb(): Db {
   nextRun.setHours(9, 0, 0, 0);
 
   return {
-    version: 1,
+    version: 2,
+    amazon: defaultAmazonSettings(),
+    affiliateProducts: sampleAffiliateProducts(),
     users: [{ id: OWNER_ID, email: ACTOR, name: "PinPilot Owner", createdAt: iso(-30 * DAY) }],
     connections: [
       {

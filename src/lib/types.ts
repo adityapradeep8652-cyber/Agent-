@@ -180,8 +180,35 @@ export interface AutomationSettings {
   lastTickSummary: string | null;
 }
 
+export interface AmazonSettings {
+  enabled: boolean;
+  /** Associates tracking ID / tag, e.g. `yourname-21`. Public in links — not a secret. */
+  trackingId: string;
+  marketplace: string;
+  disclosureEnabled: boolean;
+  disclosureText: string;
+}
+
+export interface AffiliateProduct {
+  id: string;
+  name: string;
+  slug: string;
+  asin: string;
+  marketplace: string;
+  productUrl: string;
+  /** Tagged Special Link (rebuilt whenever tracking settings change). */
+  affiliateUrl: string;
+  imageUrl: string | null;
+  blurb: string | null;
+  clicks: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Db {
   version: number;
+  amazon: AmazonSettings;
+  affiliateProducts: AffiliateProduct[];
   users: User[];
   connections: PinterestConnection[];
   boards: Board[];
@@ -194,6 +221,8 @@ export interface Db {
   settings: AutomationSettings;
 }
 
+export type PinDestination = "website" | "amazon_landing" | "amazon_direct";
+
 export interface GenerateBrief {
   topic: string;
   niche: string;
@@ -205,4 +234,10 @@ export interface GenerateBrief {
   connectionId?: string | null;
   count: number;
   imageStyle?: string;
+  /** Compose destination link per pin (default website). */
+  destinationType?: PinDestination;
+  /** For amazon_landing/amazon_direct: resolve link from this saved product. */
+  affiliateProductId?: string | null;
+  /** For amazon_direct with a raw URL: apply the configured tag per pin. */
+  applyAmazonTag?: boolean;
 }

@@ -1,4 +1,5 @@
 import { Settings } from "lucide-react";
+import { AmazonSettingsPanel } from "@/components/AmazonSettingsPanel";
 import { SettingsPanel } from "@/components/SettingsPanel";
 import { getAiStatus } from "@/lib/ai";
 import { hasStrongEncryptionKey } from "@/lib/crypto";
@@ -26,6 +27,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
         settings={db.settings}
         flash={params.error || null}
       />
+      <AmazonSettingsPanel initial={db.amazon} />
     </div>
   );
 }

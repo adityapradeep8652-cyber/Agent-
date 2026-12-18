@@ -296,7 +296,13 @@ export function buildPinPayload(db: Db, pin: Pin, board: Board) {
     alt_text: (pin.altText || "").slice(0, 500),
     media_source: mediaSource,
   };
-  if (pin.linkUrl) payload.link = pin.linkUrl;
+  if (pin.linkUrl) {
+    // Landing-page links are stored relative (/p/<slug>) so they stay valid
+    // across domains; Pinterest needs an absolute URL at publish time.
+    payload.link = pin.linkUrl.startsWith("/")
+      ? `${(process.env.APP_BASE_URL || "http://localhost:3000").replace(/\/$/, "")}${pin.linkUrl}`
+      : pin.linkUrl;
+  }
   const disclosure = process.env.PINTEREST_AI_DISCLOSURE;
   if (disclosure) payload.ai_disclosures = [disclosure];
   return payload;

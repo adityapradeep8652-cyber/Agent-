@@ -4,11 +4,21 @@ import { randomUUID } from "crypto";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 import { revalidatePath } from "next/cache";
+import {
+  buildAffiliateUrl,
+  canonicalProductUrl,
+  extractAsin,
+  isAmazonUrl,
+  marketplaceOf,
+  slugify,
+  validateTrackingId,
+  withDisclosure,
+} from "./amazon";
 import { createPinsFromBrief, regenerateCopyForPin, regenerateImageForPin } from "./ai";
 import { invalidateApproval, nextRunForRule, runAutomationTick } from "./automation";
 import { createBoard as pinterestCreateBoard, listBoards, pinterestMode } from "./pinterest";
 import { audit, generatedDir, getDb, ownerId, resetDemoData, saveDb, snapshotHash } from "./store";
-import type { AutomationRule, BoardPrivacy, GenerateBrief, RuleFrequency } from "./types";
+import type { AutomationRule, BoardPrivacy, GenerateBrief, PinDestination, RuleFrequency } from "./types";
 
 export interface ActionResult {
   ok: boolean;
@@ -134,6 +144,14 @@ function approveInDb(db: ReturnType<typeof getDb>, pinId: string, scheduledAt?: 
   pin.reviewedAt = new Date().toISOString();
   pin.rejectionReason = null;
   pin.lastError = null;
+  // Final compliance gate: affiliate pins always publish with disclosure,
+  // and the approval snapshot hash below covers the disclosed text.
+  if (pin.linkUrl && (pin.linkUrl.startsWith("/p/") || isAmazonUrl(pin.linkUrl))) {
+    pin.description = withDisclosure(pin.description, {
+      enabled: db.amazon?.disclosureEnabled ?? true,
+      disclosureText: db.amazon?.disclosureText,
+    });
+  }
   pin.approvedSnapshotHash = snapshotHash(pin);
   if (scheduledAt) {
     pin.status = "scheduled";
@@ -445,6 +463,167 @@ export async function runTickNowAction(): Promise<ActionResult> {
 
 export async function resetDemoAction(): Promise<ActionResult> {
   resetDemoData();
-  refresh("/", "/pins", "/boards", "/schedule", "/history", "/analytics", "/automation", "/settings");
+  refresh("/", "/pins", "/boards", "/schedule", "/history", "/analytics", "/automation", "/settings", "/affiliate");
   return { ok: true, message: "Demo data reset to the seeded workspace." };
+}
+
+// ── Amazon Associates ───────────────────────────────────────────────────────
+
+export async function saveAmazonSettingsAction(input: {
+  enabled: boolean;
+  trackingId: string;
+  marketplace: string;
+  disclosureEnabled: boolean;
+  disclosureText: string;
+}): Promise<ActionResult> {
+  const db = getDb();
+  const trackingId = input.trackingId.trim();
+  if (input.enabled) {
+    const err = validateTrackingId(trackingId);
+    if (err) return { ok: false, message: `Tracking ID: ${err} Find yours in Associates Central → Account Settings → Manage Tracking IDs.` };
+  }
+  db.amazon = {
+    enabled: input.enabled,
+    trackingId,
+    marketplace: input.marketplace || "www.amazon.in",
+    disclosureEnabled: input.disclosureEnabled,
+    disclosureText: input.disclosureText.trim(),
+  };
+  // Rebuild every product's Special Link with the current tag.
+  for (const p of db.affiliateProducts) {
+    p.affiliateUrl = buildAffiliateUrl({
+      marketplace: p.marketplace,
+      asin: p.asin,
+      trackingId: input.enabled ? trackingId : null,
+    });
+    p.updatedAt = new Date().toISOString();
+  }
+  audit(db, "amazon.settings_saved", "system", "amazon", {
+    enabled: input.enabled,
+    marketplace: db.amazon.marketplace,
+    disclosureEnabled: db.amazon.disclosureEnabled,
+  });
+  saveDb(db);
+  refresh("/settings", "/affiliate", "/generate", "/");
+  return {
+    ok: true,
+    message: input.enabled
+      ? `Amazon affiliate tagging ON with tag “${trackingId}” (${db.amazon.marketplace}). New pins/products use it automatically.`
+      : "Amazon settings saved (tagging off — links carry no tag until you enable it).",
+  };
+}
+
+export async function addAffiliateProductAction(input: {
+  name: string;
+  asinOrUrl: string;
+  imageUrl?: string;
+  blurb?: string;
+}): Promise<ActionResult> {
+  const db = getDb();
+  const asin = extractAsin(input.asinOrUrl || "");
+  if (!asin) {
+    return { ok: false, message: "Could not find an ASIN. Paste the full Amazon product URL (…/dp/XXXXXXXXXX) or the 10-character ASIN." };
+  }
+  const settings = db.amazon;
+  const marketplace = marketplaceOf(input.asinOrUrl, settings.marketplace);
+  const name = input.name.trim() || `Amazon product ${asin}`;
+  let slug = slugify(name);
+  let n = 2;
+  while (db.affiliateProducts.some((p) => p.slug === slug)) slug = `${slugify(name)}-${n++}`;
+  const product = {
+    id: `prod-${randomUUID().slice(0, 10)}`,
+    name,
+    slug,
+    asin,
+    marketplace,
+    productUrl: canonicalProductUrl(marketplace, asin),
+    affiliateUrl: buildAffiliateUrl({
+      marketplace,
+      asin,
+      trackingId: settings.enabled ? settings.trackingId : null,
+    }),
+    imageUrl: input.imageUrl?.trim() ? input.imageUrl.trim() : null,
+    blurb: input.blurb?.trim() ? input.blurb.trim() : null,
+    clicks: 0,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  db.affiliateProducts.unshift(product);
+  audit(db, "amazon.product_added", "affiliate_product", product.id, { asin, marketplace });
+  saveDb(db);
+  refresh("/affiliate", "/generate", "/settings");
+  return { ok: true, message: `Product added. Landing page: /p/${product.slug}${settings.enabled ? " · tagged link ready" : " · add your tracking ID in Settings to earn commission"}` };
+}
+
+export async function deleteAffiliateProductAction(productId: string): Promise<ActionResult> {
+  const db = getDb();
+  db.affiliateProducts = db.affiliateProducts.filter((p) => p.id !== productId);
+  audit(db, "amazon.product_deleted", "affiliate_product", productId, {});
+  saveDb(db);
+  refresh("/affiliate", "/generate");
+  return { ok: true, message: "Product removed. Pins already pointing at its landing page will 404 — point them elsewhere first if needed." };
+}
+
+export async function createPinFromProductAction(
+  productId: string,
+  destinationType: PinDestination
+): Promise<ActionResult> {
+  const db = getDb();
+  const product = db.affiliateProducts.find((p) => p.id === productId);
+  if (!product) return { ok: false, message: "Product not found." };
+  const created = await createPinsFromBrief(
+    db,
+    {
+      topic: product.name,
+      niche: "shopping",
+      boardId: db.boards[0]?.id ?? null,
+      linkUrl: destinationType === "amazon_direct" ? product.affiliateUrl : null,
+      keywords: [],
+      count: 1,
+      destinationType,
+      affiliateProductId: product.id,
+    },
+    actor(db)
+  );
+  saveDb(db);
+  refresh("/pins", "/affiliate", "/");
+  return {
+    ok: true,
+    message:
+      destinationType === "amazon_direct"
+        ? "Pin created with a direct tagged Amazon link — review it before approving."
+        : "Pin created pointing at the product landing page — review it before approving.",
+    id: created[0]?.id,
+  };
+}
+
+/** Converts a pin's saved Amazon URL into a properly tagged Special Link. */
+export async function convertPinLinkAction(pinId: string): Promise<ActionResult> {
+  const db = getDb();
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin) return { ok: false, message: "Pin not found." };
+  if (!pin.linkUrl || !isAmazonUrl(pin.linkUrl)) {
+    return { ok: false, message: "This pin's link isn't an Amazon URL. Paste an Amazon product URL in Destination link, Save, then convert." };
+  }
+  if (!db.amazon.enabled || !db.amazon.trackingId) {
+    return { ok: false, message: "No Amazon tracking ID configured. Add it in Settings → Amazon Associates first." };
+  }
+  const asin = extractAsin(pin.linkUrl);
+  if (!asin) return { ok: false, message: "No ASIN found in that Amazon URL — use a full …/dp/ASIN product URL." };
+  pin.linkUrl = buildAffiliateUrl({
+    marketplace: marketplaceOf(pin.linkUrl, db.amazon.marketplace),
+    asin,
+    trackingId: db.amazon.trackingId,
+    subId: `pinpilot-${pin.id.replace(/\W+/g, "").slice(0, 16)}`,
+  });
+  pin.description = withDisclosure(pin.description, {
+    enabled: db.amazon.disclosureEnabled,
+    disclosureText: db.amazon.disclosureText,
+  });
+  pin.updatedAt = new Date().toISOString();
+  invalidateApproval(pin);
+  audit(db, "pin.link_converted_to_affiliate", "pin", pin.id, { asin });
+  saveDb(db);
+  refresh(`/pins/${pinId}`, "/pins");
+  return { ok: true, message: "Converted to your tagged Amazon link (with disclosure). If this pin was approved, it returned to review." };
 }

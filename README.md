@@ -14,6 +14,18 @@ AI-powered Pinterest automation **with mandatory human approval**: AI generates 
 - **Automation rules** — recurring generation (daily / every 3 days / weekly) per topic/board; publishing settings (max attempts, backoff, worker pause); demo outage simulator.
 - **History & analytics** — every publish attempt with sanitized request snapshots; hourly analytics sync (mock metrics in demo mode, real pin analytics in live mode) with per-pin + aggregate views.
 
+## Amazon affiliate income (optional)
+
+Turn product pins into commission while staying inside Amazon's rules:
+
+1. **Join Amazon Associates** (India: [affiliate-program.amazon.in](https://affiliate-program.amazon.in/)) — list this app's domain (your landing pages live here) and your Pinterest profile; complete profile/payment/tax.
+2. **Copy your tracking ID** (Associates Central → Account Settings → Manage Tracking IDs, e.g. `yourname-21`) into **Settings → Amazon Associates** and enable tagging.
+3. On the **Amazon Affiliate** page, paste an Amazon product URL — PinPilot extracts the ASIN and builds your tagged Special Link (`tag=…` + per-product `ascsubid`).
+4. **Create pin → landing page (recommended):** the pin points to `/p/<product>` on your domain, which shows the required disclosure (“As an Amazon Associate I earn from qualifying purchases.” + a clear paid-link label), then a tracked button to Amazon. Clicks are counted in PinPilot; orders/commission are reported by Amazon in Associates Central.
+5. Approve/schedule as usual — the required disclosure is also prepended to every affiliate pin's description automatically.
+
+Two compliant routes exist because Pinterest is not a listed Amazon social site: **(a)** pins → your own landing page → tagged Amazon link (built in), or **(b)** Pinterest's native Amazon Storefront product tagging (manual, in the Pinterest app, for Influencer Program members). A **direct tagged Amazon URL as the pin destination** is also supported for accounts that cover it — labelled clearly in the UI. Never buy through your own links; only qualifying purchases (per Amazon's session rules) pay, via Amazon's payout schedule/thresholds.
+
 ## Quick start
 
 ```bash

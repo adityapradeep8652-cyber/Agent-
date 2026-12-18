@@ -34,7 +34,12 @@ export default function GeneratePage() {
         ))}
       </ol>
 
-      <GenerateForm boards={db.boards} aiProvider={aiProviderName()} />
+      <GenerateForm
+        boards={db.boards}
+        aiProvider={aiProviderName()}
+        products={db.affiliateProducts}
+        amazonConfigured={Boolean(db.amazon.enabled && db.amazon.trackingId)}
+      />
 
       <p className="flex items-center gap-2 text-sm text-stone-500">
         <CheckCircle2 size={15} className="text-emerald-600" />

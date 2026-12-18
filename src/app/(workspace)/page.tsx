@@ -57,6 +57,12 @@ export default function DashboardPage() {
           <Rocket size={15} className="shrink-0" /> <span><b>Latest automation:</b> {db.settings.lastTickSummary}</span>
         </p>
       )}
+      {!db.amazon.trackingId && (
+        <p className="flash flash-warn" role="status">
+          💰 <b>Monetize your pins with Amazon:</b> add your Associates tracking ID once, then create product pins whose clicks earn commission.{" "}
+          <Link className="underline font-bold" href="/affiliate">Set up Amazon Affiliate →</Link>
+        </p>
+      )}
       {dueNow > 0 && (
         <p className="flash flash-warn" role="status">
           {dueNow} approved pin(s) are due — the worker publishes them on its next tick (every ~10s), or <Link className="underline font-bold" href="/schedule">run it now</Link>.

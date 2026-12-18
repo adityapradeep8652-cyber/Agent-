@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Sparkles, Wand2 } from "lucide-react";
 import { generatePinsAction } from "@/lib/actions";
-import type { Board } from "@/lib/types";
+import type { AffiliateProduct, Board, PinDestination } from "@/lib/types";
 
 const NICHES = [
   { value: "home", label: "Home & living" },
@@ -24,7 +24,14 @@ const EXAMPLES = [
   { topic: "beginner houseplants that survive low light", niche: "home" },
 ];
 
-export function GenerateForm({ boards, aiProvider }: { boards: Board[]; aiProvider: string }) {
+export function GenerateForm({
+  boards, aiProvider, products = [], amazonConfigured = false,
+}: {
+  boards: Board[];
+  aiProvider: string;
+  products?: AffiliateProduct[];
+  amazonConfigured?: boolean;
+}) {
   const router = useRouter();
   const [topic, setTopic] = useState("");
   const [niche, setNiche] = useState("home");
@@ -33,6 +40,10 @@ export function GenerateForm({ boards, aiProvider }: { boards: Board[]; aiProvid
   const [linkUrl, setLinkUrl] = useState("");
   const [keywords, setKeywords] = useState("");
   const [boardId, setBoardId] = useState(boards[0]?.id || "");
+  const [destination, setDestination] = useState<PinDestination>("website");
+  const [landingProductId, setLandingProductId] = useState(products[0]?.id || "");
+  const [directProductId, setDirectProductId] = useState("");
+  const [amazonUrl, setAmazonUrl] = useState("");
   const [count, setCount] = useState(3);
   const [imageStyle, setImageStyle] = useState("Bright, clean, highly saveable photo style with soft natural light.");
   const [busy, setBusy] = useState(false);
@@ -40,15 +51,34 @@ export function GenerateForm({ boards, aiProvider }: { boards: Board[]; aiProvid
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (destination === "amazon_landing" && !landingProductId) {
+      setMsg({ ok: false, text: "Pick a saved Amazon product first (Affiliate page → Add product)." });
+      return;
+    }
+    if (destination === "amazon_direct" && !directProductId && !amazonUrl.trim()) {
+      setMsg({ ok: false, text: "Pick a saved product or paste an Amazon product URL for the direct link." });
+      return;
+    }
     setBusy(true);
     setMsg(null);
     try {
       const result = await generatePinsAction({
         topic, niche, audience, tone,
-        linkUrl: linkUrl.trim() || null,
+        linkUrl:
+          destination === "website"
+            ? linkUrl.trim() || null
+            : destination === "amazon_direct" && !directProductId
+              ? amazonUrl.trim() || null
+              : null,
         keywords: keywords.split(",").map((k) => k.trim()).filter(Boolean),
         boardId: boardId || null,
         count, imageStyle,
+        destinationType: destination,
+        affiliateProductId:
+          destination === "amazon_landing" ? landingProductId || null
+          : destination === "amazon_direct" && directProductId ? directProductId
+          : null,
+        applyAmazonTag: destination === "amazon_direct" && !directProductId,
       });
       if (result.ok) {
         setMsg({ ok: true, text: result.message });
@@ -83,6 +113,62 @@ export function GenerateForm({ boards, aiProvider }: { boards: Board[]; aiProvid
             </button>
           ))}
         </div>
+      </div>
+
+      <div className="mt-5">
+        <span className="label">Pin destination — where clicks go</span>
+        <div className="flex flex-wrap gap-1.5">
+          {([
+            { value: "website", label: "My website / blog" },
+            { value: "amazon_landing", label: "Amazon landing page ★ recommended" },
+            { value: "amazon_direct", label: "Direct Amazon link" },
+          ] as Array<{ value: PinDestination; label: string }>).map((opt) => (
+            <button
+              key={opt.value} type="button" onClick={() => setDestination(opt.value)}
+              className={`btn btn-xs ${destination === opt.value ? "btn-primary" : "btn-ghost"}`}
+            >{opt.label}</button>
+          ))}
+        </div>
+
+        {destination === "amazon_landing" && (
+          <div className="mt-3 rounded-xl border border-[#ede4d8] bg-[#fffdf9] p-4">
+            <label className="label" htmlFor="landing-product">Amazon product (landing page on your domain)</label>
+            {products.length === 0 ? (
+              <p className="text-sm text-stone-600">No products yet — <a className="font-bold text-rose-600 hover:underline" href="/affiliate">add one on the Affiliate page</a>, then come back.</p>
+            ) : (
+              <>
+                <select id="landing-product" className="select" value={landingProductId} onChange={(e) => setLandingProductId(e.target.value)}>
+                  {products.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.asin}</option>)}
+                </select>
+                <p className="hint">
+                  Pin → <span className="font-mono">/p/{products.find((p) => p.id === landingProductId)?.slug || "…"}</span> (your page with the required disclosure) → tracked Amazon button.
+                  {amazonConfigured ? " Your tag is applied automatically." : " Add your tracking ID in Settings to earn commission."}
+                </p>
+              </>
+            )}
+          </div>
+        )}
+
+        {destination === "amazon_direct" && (
+          <div className="mt-3 rounded-xl border border-[#ede4d8] bg-[#fffdf9] p-4">
+            <label className="label" htmlFor="direct-product">Saved product (optional)</label>
+            <select id="direct-product" className="select" value={directProductId} onChange={(e) => setDirectProductId(e.target.value)}>
+              <option value="">— or paste any Amazon URL below —</option>
+              {products.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.asin}</option>)}
+            </select>
+            {!directProductId && (
+              <div className="mt-3">
+                <label className="label" htmlFor="direct-url">Amazon product URL or ASIN</label>
+                <input id="direct-url" className="input" placeholder="https://www.amazon.in/dp/B0XXXXXXXX" value={amazonUrl} onChange={(e) => setAmazonUrl(e.target.value)} />
+              </div>
+            )}
+            <p className="hint">
+              {amazonConfigured
+                ? "Your tracking tag + a per-pin ascsubid are added automatically, and the required disclosure is prepended to the description."
+                : <>⚠ No tracking ID configured — links won’t earn until you <a className="font-bold text-rose-600 hover:underline" href="/settings">add it in Settings</a>. Also confirm your Associates account covers direct links from Pins; Amazon’s compliant routes are your own site’s landing page or Pinterest Storefront tagging.</>}
+            </p>
+          </div>
+        )}
       </div>
 
       <div className="mt-5 grid gap-4 sm:grid-cols-2">

@@ -15,9 +15,11 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { hasTag, isAmazonUrl } from "@/lib/amazon";
 import {
   approvePinAction,
   cancelScheduleAction,
+  convertPinLinkAction,
   deletePinAction,
   duplicatePinAction,
   publishNowAction,
@@ -32,7 +34,7 @@ import {
 import { fmtDateFull, toLocalInputValue } from "@/lib/format";
 import type { Board, Pin } from "@/lib/types";
 
-export function PinEditor({ pin, boards }: { pin: Pin; boards: Board[] }) {
+export function PinEditor({ pin, boards, amazonConfigured = false }: { pin: Pin; boards: Board[]; amazonConfigured?: boolean }) {
   const router = useRouter();
   const [title, setTitle] = useState(pin.title);
   const [description, setDescription] = useState(pin.description);
@@ -162,7 +164,37 @@ export function PinEditor({ pin, boards }: { pin: Pin; boards: Board[] }) {
             </div>
             <div>
               <label className="label" htmlFor="l">Destination link</label>
-              <input id="l" className="input" placeholder="https://…" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} />
+              <input id="l" className="input" placeholder="https://… or /p/<product> for an Amazon landing page" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} />
+              {pin.linkUrl?.startsWith("/p/") && (
+                <p className="hint" style={{ marginTop: ".45rem" }}>
+                  <span className="st st-approved">Amazon landing page</span>{" "}
+                  <span>Hosted on your domain with the required disclosure + tracked Amazon button. The absolute URL is formed at publish time from APP_BASE_URL.</span>
+                </p>
+              )}
+              {isAmazonUrl(pin.linkUrl) && (
+                <p className="hint" style={{ marginTop: ".45rem" }}>
+                  {hasTag(pin.linkUrl) ? (
+                    <span className="st st-approved">Amazon affiliate link — tagged ✓ (you earn on qualifying purchases)</span>
+                  ) : (
+                    <span className="st st-pending_review">Amazon link WITHOUT your tag — no commission</span>
+                  )}
+                  {!hasTag(pin.linkUrl) && !published && (
+                    <span className="mt-1.5 block">
+                      {amazonConfigured ? (
+                        <button
+                          type="button" className="btn btn-primary btn-xs" disabled={!!busy || linkUrl !== (pin.linkUrl || "")}
+                          onClick={() => run("convert", () => convertPinLinkAction(pin.id))}
+                        >
+                          {busy === "convert" ? <Loader2 size={12} className="animate-spin" /> : null} Convert to my tagged affiliate link
+                        </button>
+                      ) : (
+                        <span>Add your tracking ID in <a className="font-bold text-rose-600 hover:underline" href="/settings">Settings → Amazon Associates</a>, then convert.</span>
+                      )}
+                      {linkUrl !== (pin.linkUrl || "") && <span className="ml-2">Save changes first.</span>}
+                    </span>
+                  )}
+                </p>
+              )}
             </div>
           </div>
           <div>
