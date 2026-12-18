@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Sparkles, Wand2 } from "lucide-react";
 import { generatePinsAction } from "@/lib/actions";
+import { CATEGORIES, DEPARTMENTS, PIN_FORMATS, getCategory } from "@/lib/categories";
 import type { AffiliateProduct, Board, PinDestination } from "@/lib/types";
 
 const NICHES = [
@@ -44,6 +45,9 @@ export function GenerateForm({
   const [landingProductId, setLandingProductId] = useState(products[0]?.id || "");
   const [directProductId, setDirectProductId] = useState("");
   const [amazonUrl, setAmazonUrl] = useState("");
+  const [departmentId, setDepartmentId] = useState("fashion");
+  const [categoryId, setCategoryId] = useState("fashion-daily-wear");
+  const [pinFormat, setPinFormat] = useState<string>("outfit_inspiration");
   const [count, setCount] = useState(3);
   const [imageStyle, setImageStyle] = useState("Bright, clean, highly saveable photo style with soft natural light.");
   const [busy, setBusy] = useState(false);
@@ -74,6 +78,8 @@ export function GenerateForm({
         boardId: boardId || null,
         count, imageStyle,
         destinationType: destination,
+        categoryId,
+        format: pinFormat as never,
         affiliateProductId:
           destination === "amazon_landing" ? landingProductId || null
           : destination === "amazon_direct" && directProductId ? directProductId
@@ -172,6 +178,42 @@ export function GenerateForm({
       </div>
 
       <div className="mt-5 grid gap-4 sm:grid-cols-2">
+        <div>
+          <label className="label" htmlFor="dept">Department</label>
+          <select id="dept" className="select" value={departmentId} onChange={(e) => {
+            const dept = e.target.value;
+            setDepartmentId(dept);
+            const first = CATEGORIES.find((c) => c.departmentId === dept);
+            if (first) { setCategoryId(first.id); setPinFormat(first.formats[0]); setNiche(DEPARTMENTS.find((d) => d.id === dept)?.niche || "generic"); }
+          }}>
+            {DEPARTMENTS.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="label" htmlFor="cat">Category</label>
+          <select id="cat" className="select" value={categoryId} onChange={(e) => {
+            const cat = getCategory(e.target.value);
+            setCategoryId(e.target.value);
+            if (cat) setPinFormat(cat.formats[0]);
+          }}>
+            {DEPARTMENTS.map((d) => (
+              <optgroup key={d.id} label={d.label}>
+                {CATEGORIES.filter((c) => c.departmentId === d.id).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+              </optgroup>
+            ))}
+          </select>
+          <p className="hint">
+            {getCategory(categoryId)?.note ? <>{getCategory(categoryId)!.note} </> : null}
+            <button type="button" className="font-bold text-rose-600 hover:underline" onClick={() => setTopic(getCategory(categoryId)?.examples[0] || topic)}>Use a category idea</button>
+          </p>
+        </div>
+        <div>
+          <label className="label" htmlFor="fmt">Pin format</label>
+          <select id="fmt" className="select" value={pinFormat} onChange={(e) => setPinFormat(e.target.value)}>
+            {PIN_FORMATS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+          </select>
+          <p className="hint">Board suggestion: <b>{getCategory(categoryId)?.suggestedBoard}</b> (auto-selected if that board exists).</p>
+        </div>
         <div>
           <label className="label" htmlFor="niche">Niche</label>
           <select id="niche" className="select" value={niche} onChange={(e) => setNiche(e.target.value)}>

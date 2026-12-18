@@ -20,14 +20,46 @@ import type { AutomationRule, Db, Pin } from "./types";
 
 let tickRunning = false;
 
-export function nextRunForRule(rule: Pick<AutomationRule, "frequency" | "runAtTime">, from: Date = new Date()): string {
+function zonedParts(timezone: string, date: Date) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone, hourCycle: "h23",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).formatToParts(date);
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value || 0);
+  return { year: get("year"), month: get("month"), day: get("day"), hour: get("hour") % 24, minute: get("minute"), second: get("second") };
+}
+
+function wallToUtc(timezone: string, y: number, mo: number, d: number, h: number, mi: number): Date {
+  const intended = Date.UTC(y, mo - 1, d, h, mi);
+  let utc = intended;
+  for (let i = 0; i < 4; i++) {
+    const p = zonedParts(timezone, new Date(utc));
+    const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+    const diff = intended - asUtc;
+    if (diff === 0) break;
+    utc += diff;
+  }
+  return new Date(utc);
+}
+
+/**
+ * Next run instant for a wall-clock rule time in the workspace timezone
+ * (default Asia/Kolkata). Stored instants are always UTC ISO strings.
+ */
+export function nextRunForRule(
+  rule: Pick<AutomationRule, "frequency" | "runAtTime">,
+  from: Date = new Date(),
+  timezone: string = "Asia/Kolkata"
+): string {
   const [h, m] = rule.runAtTime.split(":").map((n) => Number.parseInt(n, 10) || 0);
-  const slot = new Date(from);
-  slot.setHours(h, m, 0, 0);
   const stepDays = rule.frequency === "weekly" ? 7 : rule.frequency === "every_3_days" ? 3 : 1;
-  if (slot.getTime() <= from.getTime()) slot.setDate(slot.getDate() + stepDays);
-  else if (stepDays > 1) slot.setDate(slot.getDate() + stepDays - 1);
-  return slot.toISOString();
+  const today = zonedParts(timezone, from);
+  let candidate = wallToUtc(timezone, today.year, today.month, today.day, h, m);
+  if (candidate.getTime() <= from.getTime()) {
+    const base = new Date(Date.UTC(today.year, today.month - 1, today.day + stepDays));
+    candidate = wallToUtc(timezone, base.getUTCFullYear(), base.getUTCMonth() + 1, base.getUTCDate(), h, m);
+  }
+  return candidate.toISOString();
 }
 
 /** Editing approved/scheduled content sends the pin back to review. */
@@ -195,12 +227,14 @@ export async function runAutomationTick(reason = "scheduler"): Promise<string> {
           linkUrl: rule.linkUrl,
           keywords: rule.keywords,
           boardId: rule.boardId,
+          categoryId: rule.categoryId || undefined,
+          format: rule.format,
           count: rule.countPerRun,
         },
         "automation"
       );
       rule.lastRunAt = new Date(now).toISOString();
-      rule.nextRunAt = nextRunForRule(rule, new Date(now));
+      rule.nextRunAt = nextRunForRule(rule, new Date(now), db.settings.timezone || "Asia/Kolkata");
       rule.updatedAt = new Date(now).toISOString();
       audit(db, "automation.rule_ran", "automation_rule", rule.id, { generated: created.length });
       notes.push(`Rule "${rule.name}" generated ${created.length} pin(s) for review.`);

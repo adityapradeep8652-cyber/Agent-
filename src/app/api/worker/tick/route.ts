@@ -11,6 +11,14 @@ export const dynamic = "force-dynamic";
  */
 async function handle(req: Request) {
   const secret = process.env.WORKER_SECRET;
+  const host = req.headers.get("host") || "";
+  const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host);
+  if (!secret && process.env.NODE_ENV === "production" && !isLocal) {
+    return NextResponse.json(
+      { ok: false, error: "Set WORKER_SECRET to trigger the worker externally in production (local calls remain allowed)." },
+      { status: 401 }
+    );
+  }
   if (secret) {
     const provided = req.headers.get("x-worker-secret") || (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
     if (provided !== secret) return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });

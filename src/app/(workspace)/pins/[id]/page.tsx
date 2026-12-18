@@ -46,7 +46,7 @@ export default async function PinDetailPage({ params }: { params: Promise<{ id: 
         </section>
       )}
 
-      <PinEditor pin={pin} boards={db.boards} amazonConfigured={Boolean(db.amazon.enabled && db.amazon.trackingId)} />
+      <PinEditor pin={pin} boards={db.boards} amazonConfigured={Boolean(db.amazon.enabled && db.amazon.trackingId)} affiliateProducts={db.affiliateProducts} />
 
       <section className="card p-5">
         <h2 className="font-extrabold">Publishing attempts</h2>

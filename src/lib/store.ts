@@ -143,8 +143,36 @@ function migrateDb(db: Db): boolean {
   let changed = false;
   if (!db.amazon) { db.amazon = defaultAmazonSettings(); changed = true; }
   if (!Array.isArray(db.affiliateProducts)) { db.affiliateProducts = sampleAffiliateProducts(); changed = true; }
+  if (!Array.isArray(db.amazonReportImports)) { db.amazonReportImports = []; changed = true; }
+  if (db.settings && !db.settings.timezone) { db.settings.timezone = "Asia/Kolkata"; changed = true; }
   else if ((db.version ?? 1) < 2 && db.affiliateProducts.length === 0) { db.affiliateProducts = sampleAffiliateProducts(); changed = true; }
   if ((db.version ?? 1) < 2) { db.version = 2; changed = true; }
+  // v3: department boards for the taxonomy (mock connections only — live boards come from Pinterest sync)
+  if ((db.version ?? 1) < 3) {
+    const conn = db.connections.find((c) => c.mode === "mock");
+    if (conn) {
+      const deptBoards: Array<[string, string, string]> = [
+        ["Women's Daily Fashion", "Daily wear, kurtis, college outfits.", "mock-board-fashion-005"],
+        ["Party & Festive Outfits", "Party and occasion wear.", "mock-board-party-006"],
+        ["Jewellery & Accessories", "Necklaces, earrings, sets and more.", "mock-board-jewellery-007"],
+        ["Watches & Bags", "Fashion watches, handbags and sling bags.", "mock-board-watches-008"],
+        ["Footwear Picks", "Sneakers, sandals, flats and heels.", "mock-board-footwear-009"],
+        ["Girls' Fashion", "Age-appropriate everyday fashion and accessories.", "mock-board-girls-010"],
+        ["Tech Gadgets & Desk", "Phone/computer accessories, gadgets, creator gear.", "mock-board-tech-011"],
+        ["Study & Room Organization", "Study setups, room decor, stationery, productivity.", "mock-board-study-012"],
+      ];
+      for (const [name, description, pid] of deptBoards) {
+        if (!db.boards.some((b) => b.connectionId === conn.id && b.name.toLowerCase() === name.toLowerCase())) {
+          db.boards.push({
+            id: `board-${pid.replace("mock-", "")}`, connectionId: conn.id, pinterestBoardId: pid,
+            name, description, privacy: "PUBLIC", pinCount: 0, lastSyncedAt: new Date().toISOString(),
+          });
+          changed = true;
+        }
+      }
+    }
+    db.version = 3; changed = true;
+  }
   return changed;
 }
 
@@ -174,6 +202,14 @@ function seedDb(): Db {
     { id: "board-food", connectionId, pinterestBoardId: "mock-board-food-002", name: "Easy Weeknight Recipes", description: "Fast dinners with pantry staples.", privacy: "PUBLIC", pinCount: 86, lastSyncedAt: iso(-2 * 3600 * 1000) },
     { id: "board-travel", connectionId, pinterestBoardId: "mock-board-travel-003", name: "Budget Travel Guides", description: "Carry-on only, always.", privacy: "PUBLIC", pinCount: 54, lastSyncedAt: iso(-2 * 3600 * 1000) },
     { id: "board-small", connectionId, pinterestBoardId: "mock-board-small-004", name: "Small Space Living", description: "Big ideas for tiny homes.", privacy: "PUBLIC", pinCount: 71, lastSyncedAt: iso(-2 * 3600 * 1000) },
+    { id: "board-fashion-daily", connectionId, pinterestBoardId: "mock-board-fashion-005", name: "Women's Daily Fashion", description: "Daily wear, kurtis, college outfits.", privacy: "PUBLIC", pinCount: 0, lastSyncedAt: iso(-2 * 3600 * 1000) },
+    { id: "board-party", connectionId, pinterestBoardId: "mock-board-party-006", name: "Party & Festive Outfits", description: "Party and occasion wear.", privacy: "PUBLIC", pinCount: 0, lastSyncedAt: iso(-2 * 3600 * 1000) },
+    { id: "board-jewellery", connectionId, pinterestBoardId: "mock-board-jewellery-007", name: "Jewellery & Accessories", description: "Necklaces, earrings, sets and more.", privacy: "PUBLIC", pinCount: 0, lastSyncedAt: iso(-2 * 3600 * 1000) },
+    { id: "board-watches-bags", connectionId, pinterestBoardId: "mock-board-watches-008", name: "Watches & Bags", description: "Fashion watches, handbags and sling bags.", privacy: "PUBLIC", pinCount: 0, lastSyncedAt: iso(-2 * 3600 * 1000) },
+    { id: "board-footwear", connectionId, pinterestBoardId: "mock-board-footwear-009", name: "Footwear Picks", description: "Sneakers, sandals, flats and heels.", privacy: "PUBLIC", pinCount: 0, lastSyncedAt: iso(-2 * 3600 * 1000) },
+    { id: "board-girls", connectionId, pinterestBoardId: "mock-board-girls-010", name: "Girls' Fashion", description: "Age-appropriate everyday fashion and accessories.", privacy: "PUBLIC", pinCount: 0, lastSyncedAt: iso(-2 * 3600 * 1000) },
+    { id: "board-tech", connectionId, pinterestBoardId: "mock-board-tech-011", name: "Tech Gadgets & Desk", description: "Phone/computer accessories, gadgets, creator gear.", privacy: "PUBLIC", pinCount: 0, lastSyncedAt: iso(-2 * 3600 * 1000) },
+    { id: "board-study", connectionId, pinterestBoardId: "mock-board-study-012", name: "Study & Room Organization", description: "Study setups, room decor, stationery, productivity.", privacy: "PUBLIC", pinCount: 0, lastSyncedAt: iso(-2 * 3600 * 1000) },
   ];
 
   const imageAssets: Db["imageAssets"] = [];
@@ -215,6 +251,10 @@ function seedDb(): Db {
       altText: partial.altText ?? "",
       linkUrl: partial.linkUrl ?? null,
       keywords: partial.keywords ?? [],
+      hashtags: (partial.keywords ?? []).map((k) => k.toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean).slice(0, 10),
+      taxonomy: partial.taxonomy ?? null,
+      format: partial.format ?? "product_recommendation",
+      affiliateProductId: partial.affiliateProductId ?? null,
       imageAssetId: assetId,
       imageUrl: `/generated/${filename}`,
       status: (partial.status ?? "draft") as PinStatus,
@@ -415,7 +455,7 @@ function seedDb(): Db {
   nextRun.setHours(9, 0, 0, 0);
 
   return {
-    version: 2,
+    version: 3,
     amazon: defaultAmazonSettings(),
     affiliateProducts: sampleAffiliateProducts(),
     users: [{ id: OWNER_ID, email: ACTOR, name: "PinPilot Owner", createdAt: iso(-30 * DAY) }],
@@ -444,6 +484,7 @@ function seedDb(): Db {
     pins,
     publishAttempts,
     analyticsSnapshots,
+    amazonReportImports: [],
     auditLogs: [
       { id: "audit-seed-1", actor: ACTOR, action: "pin.approved", entityType: "pin", entityId: dueSoon.id, metadata: { scheduledAt: dueSoon.scheduledAt }, createdAt: iso(-3600 * 1000) },
     ],
@@ -468,6 +509,7 @@ function seedDb(): Db {
       },
     ],
     settings: {
+      timezone: "Asia/Kolkata",
       workerEnabled: true,
       maxPublishAttempts: 3,
       backoffBaseSeconds: 30,

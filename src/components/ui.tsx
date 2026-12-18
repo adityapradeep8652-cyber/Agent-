@@ -24,19 +24,13 @@ export function StatusPill({ status }: { status: Pin["status"] }) {
 }
 
 export function ModePill({ mode }: { mode: string }) {
-  const styles: Record<string, string> = {
-    mock: "background:#fff4d6;color:#92600a;border-color:#fedf89",
-    sandbox: "background:#e3ecff;color:#175cd3;border-color:#b2ccff",
-    live: "background:#e6f8ee;color:#067647;border-color:#a6f4c5",
-  };
+  const color = mode === "live" ? "#12b76a" : mode === "sandbox" ? "#2e90fa" : "#f79009";
+  const label = mode === "mock" ? "demo mode" : mode === "sandbox" ? "Pinterest sandbox" : "Pinterest live";
   return (
-    <span className="chip" style={{}} >
-      <span className="chip" style={{ border: "none", padding: 0, background: "transparent" }}>
-        <span style={{ width: 8, height: 8, borderRadius: 99, display: "inline-block", background: mode === "live" ? "#12b76a" : mode === "sandbox" ? "#2e90fa" : "#f79009" }} />
-      </span>
-      <b style={undefined}>{mode}</b>
-      <span className="kbd-note" style={{ border: "none" }}>{mode === "mock" ? "· demo mode" : mode === "sandbox" ? "· Pinterest sandbox" : "· Pinterest live"}</span>
-      <span style={{ display: "none" }}>{styles[mode]}</span>
+    <span className="chip" title={`Pinterest mode: ${mode}`}>
+      <span style={{ width: 8, height: 8, borderRadius: 99, display: "inline-block", background: color }} />
+      <b>{mode}</b>
+      <span className="kbd-note">· {label}</span>
     </span>
   );
 }

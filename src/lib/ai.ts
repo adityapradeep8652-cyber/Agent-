@@ -4,6 +4,7 @@ import path from "path";
 import { applyTagToUrl, buildAffiliateUrl, isAmazonUrl, withDisclosure } from "./amazon";
 import { ensureGeneratedImage, generatedDir, getDb, ownerId, saveDb, audit } from "./store";
 import { mockPinSvg } from "./image";
+import { formatLabel, getCategory, getDepartment } from "./categories";
 import type { GenerateBrief, ImageAsset, Pin } from "./types";
 
 /**
@@ -39,6 +40,9 @@ const NICHE_POOL: Record<string, string[]> = {
   fitness: ["beginner workouts", "healthy habits", "morning routines", "home fitness"],
   business: ["productivity", "side hustles", "marketing tips", "creator economy"],
   diy: ["diy projects", "crafts", "upcycling", "handmade gifts", "weekend crafts"],
+  tech: ["phone accessories", "desk setup", "creator gear", "study gadgets", "ai tools"],
+  lifestyle: ["room decoration", "home organization", "study setup", "stationery", "productivity"],
+  shopping: ["shopping finds", "best sellers", "gift ideas", "everyday essentials"],
   generic: ["ideas", "inspiration", "tips and tricks", "everyday life"],
 };
 
@@ -67,8 +71,17 @@ function titleCase(s: string): string {
 function mockCopy(brief: GenerateBrief, variation: number) {
   const topic = brief.topic.trim();
   const T = titleCase(topic);
-  const titles = [
-    `${brief.count > 1 ? "" : ""}${T}: Ideas Worth Saving`,
+  const fmtTitles: Record<string, string[]> = {
+    top5: [`Top 5 ${T} Worth Trying`, `5 ${T} Picks You'll Love`, `Best 5: ${T} (Handpicked)`],
+    top10: [`Top 10 ${T} Ideas to Save`, `10 ${T} Picks Worth a Look`, `The Ultimate 10: ${T}`],
+    comparison: [`${T}: Which Is Better?`, `${T} Compared — How to Choose`, `${T} Showdown: Pros, Cons and Picks`],
+    tutorial: [`How to Start With ${T} (Step by Step)`, `${T} Tutorial: A Simple Plan`, `Do ${T} Right: Beginner Tutorial`],
+    educational: [`${T} Explained: Tips and Mistakes to Avoid`, `What to Know About ${T}`, `${T} 101: Simple Guide`],
+    outfit_inspiration: [`${T} Outfit Ideas You'll Love`, `Ways to Wear: ${T}`, `${T} Looks to Recreate`],
+    collection: [`${T} Collection: Ideas to Save`, `Best ${T} Ideas in One Place`, `${T} Inspiration Board`],
+  };
+  const titles = fmtTitles[brief.format || ""] || [
+    `${T}: Ideas Worth Saving`,
     `The Beginner's Guide to ${T}`,
     `${T} — Tips, Photos and How-To`,
     `Everything You Need for ${T}`,
@@ -106,7 +119,7 @@ async function openAiCopy(brief: GenerateBrief, variation: number) {
         },
         {
           role: "user",
-          content: `Topic: ${brief.topic}\nNiche: ${brief.niche}\nAudience: ${brief.audience || "general"}\nTone: ${brief.tone || "friendly"}\nSeed keywords: ${brief.keywords.join(", ")}\nVariation: ${variation + 1} (make it distinct from typical versions)`,
+          content: `Topic: ${brief.topic}\nNiche: ${brief.niche}\nCategory: ${getCategory(brief.categoryId)?.label || "general"}\nFormat: ${formatLabel(brief.format)}\nAudience: ${brief.audience || "general"}\nTone: ${brief.tone || "friendly"}\nSeed keywords: ${brief.keywords.join(", ")}\nVariation: ${variation + 1} (make it distinct from typical versions)`,
         },
       ],
     }),
@@ -134,7 +147,8 @@ export interface CopyResult {
 }
 
 export async function generateCopy(brief: GenerateBrief, variation: number): Promise<CopyResult> {
-  const keywords = normalizeKeywords(brief.keywords, brief.topic, brief.niche);
+  const category = getCategory(brief.categoryId);
+  const keywords = normalizeKeywords([...brief.keywords, ...(category?.keywords || [])], brief.topic, brief.niche);
   if (aiProviderName() === "openai" && process.env.OPENAI_API_KEY) {
     try {
       const r = await openAiCopy(brief, variation);
@@ -244,6 +258,7 @@ export async function createPinsFromBrief(
   const batchId = randomUUID().slice(0, 6);
   for (let i = 0; i < count; i++) {
     const copy = await generateCopy(brief, i + Math.floor(Math.random() * 3));
+    const category = getCategory(brief.categoryId);
     // Resolve the pin destination and prepend the required affiliate disclosure.
     let linkUrl = brief.linkUrl || null;
     let finalDescription = copy.description;
@@ -286,21 +301,32 @@ export async function createPinsFromBrief(
       id: `pin-${randomUUID().slice(0, 12)}`,
       userId: ownerId(),
       connectionId: brief.connectionId ?? db.connections.find((c) => c.status === "connected")?.id ?? null,
-      boardId: brief.boardId ?? db.boards[0]?.id ?? null,
+      boardId:
+        brief.boardId ??
+        (category
+          ? db.boards.find((b) => b.name.toLowerCase() === category.suggestedBoard.toLowerCase())?.id ?? null
+          : null) ??
+        db.boards[0]?.id ?? null,
       title: copy.title,
       description: finalDescription,
       altText: copy.altText,
       linkUrl,
       keywords: copy.keywords,
+      hashtags: copy.keywords.map((k) => k.replace(/[^a-z0-9]/gi, "")).filter(Boolean).slice(0, 10),
+      taxonomy: category
+        ? { departmentId: category.departmentId, categoryId: category.id, label: category.label }
+        : null,
+      format: brief.format || category?.formats[0] || "product_recommendation",
+      affiliateProductId: brief.affiliateProductId || null,
       imageAssetId: asset.id,
       imageUrl: asset.url,
       status: "pending_review",
       ai: {
         provider: copy.provider,
         model: copy.model,
-        prompt: `Create Pinterest pin(s) about ${brief.topic} for ${brief.niche}`,
+        prompt: `Create Pinterest pin(s) about ${brief.topic} for ${brief.niche}${category ? ` — ${getDepartment(category.departmentId)?.label} / ${category.label}` : ""} [${formatLabel(brief.format || category?.formats[0])}]`,
         topic: brief.topic,
-        niche: brief.niche,
+        niche: category ? getDepartment(category.departmentId)?.niche || brief.niche : brief.niche,
         generatedAt: now,
         warnings: copy.warnings.length ? copy.warnings : undefined,
       },
@@ -332,7 +358,7 @@ export async function regenerateCopyForPin(pinId: string): Promise<Pin | null> {
   const pin = db.pins.find((p) => p.id === pinId);
   if (!pin) return null;
   const copy = await generateCopy(
-    { topic: pin.ai.topic, niche: pin.ai.niche, keywords: pin.keywords, linkUrl: pin.linkUrl, count: 1 },
+    { topic: pin.ai.topic, niche: pin.ai.niche, keywords: pin.keywords, linkUrl: pin.linkUrl, count: 1, categoryId: pin.taxonomy?.categoryId || undefined, format: pin.format },
     Math.floor(Math.random() * 6)
   );
   pin.title = copy.title;

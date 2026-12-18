@@ -75,6 +75,12 @@ const STEPS = [
 export default function AffiliatePage() {
   const db = getDb();
   const configured = Boolean(db.amazon.enabled && db.amazon.trackingId);
+  const pinCounts: Record<string, number> = {};
+  for (const p of db.affiliateProducts) {
+    pinCounts[p.id] = db.pins.filter(
+      (pin) => pin.affiliateProductId === p.id || pin.linkUrl === `/p/${p.slug}` || (pin.linkUrl || "").includes(p.asin)
+    ).length;
+  }
   return (
     <div className="space-y-6">
       <div>
@@ -105,7 +111,7 @@ export default function AffiliatePage() {
         </li>
       </ol>
 
-      <AffiliatePanel products={db.affiliateProducts} configured={configured} trackingId={db.amazon.trackingId} />
+      <AffiliatePanel products={db.affiliateProducts} configured={configured} trackingId={db.amazon.trackingId} pinCounts={pinCounts} />
     </div>
   );
 }

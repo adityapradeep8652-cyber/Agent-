@@ -13,6 +13,11 @@ AI-powered Pinterest automation **with mandatory human approval**: AI generates 
 - **Scheduling & automatic publishing** — worker ticks every 10s (or via cron endpoint): due automation rules generate pins into the review queue; due approved pins publish with idempotency records and exponential-backoff retries (retryable errors only).
 - **Automation rules** — recurring generation (daily / every 3 days / weekly) per topic/board; publishing settings (max attempts, backoff, worker pause); demo outage simulator.
 - **History & analytics** — every publish attempt with sanitized request snapshots; hourly analytics sync (mock metrics in demo mode, real pin analytics in live mode) with per-pin + aggregate views.
+- **Content taxonomy & formats** — 3 departments (Women's & Girls' Fashion primary, Tech, Lifestyle), 19 categories with keyword pools, examples and suggested boards, plus pin formats (Top 5/10, comparison, tutorial, outfit inspiration…). Girls' content carries an age-appropriate safeguard.
+- **Amazon report import** — import your permitted Associates earnings CSV; orders/commission are shown as *report imports*, never fabricated or presented as a live API.
+- **Timezone-correct scheduling** — rule times interpreted in your workspace timezone (default Asia/Kolkata), instants stored in UTC.
+- **Integration registry** (Settings) — honest live status for Pinterest, AI providers, Amazon Associates, Creators API, storage, notifications and the worker.
+- **Tests** — `npm test` runs the Node test suite (Amazon tagging/disclosure, taxonomy integrity, scheduling, approval invariant, AI relevance, report parser).
 
 ## Amazon affiliate income (optional)
 
@@ -70,7 +75,7 @@ Web app (Next.js, App Router, TypeScript)
 Worker: in-process 10s interval (instrumentation.ts) or external cron on POST /api/worker/tick
 ```
 
-Production hardening (PostgreSQL, Redis/BullMQ or cron worker, S3/R2 images, multi-user auth) is documented in [`docs/PRODUCTION.md`](docs/PRODUCTION.md) — the domain layer (`types.ts` Db shape, tick invariants, Pinterest client) carries over unchanged; only infrastructure adapters swap.
+A full project audit (feature-status table, bugs found/fixed, security notes, priorities) lives in [`docs/PROJECT_AUDIT.md`](docs/PROJECT_AUDIT.md). Production hardening (PostgreSQL, Redis/BullMQ or cron worker, S3/R2 images, multi-user auth) is documented in [`docs/PRODUCTION.md`](docs/PRODUCTION.md) — the domain layer (`types.ts` Db shape, tick invariants, Pinterest client) carries over unchanged; only infrastructure adapters swap.
 
 Key invariants:
 
@@ -86,6 +91,7 @@ npm run dev        # development server (worker tick included)
 npm run build      # production build
 npm run start      # production server
 npm run typecheck  # tsc --noEmit
+npm test           # automated test suite (tsx + node:test)
 ```
 
 ## Going live on Pinterest

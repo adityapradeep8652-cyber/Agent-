@@ -5,22 +5,26 @@ import { useRouter } from "next/navigation";
 import { Check, Copy, ExternalLink, HandCoins, Loader2, MousePointerClick, Plus, Rocket, Trash2 } from "lucide-react";
 import { addAffiliateProductAction, createPinFromProductAction, deleteAffiliateProductAction } from "@/lib/actions";
 import { ActionButton } from "@/components/ActionButton";
+import { CATEGORIES, DEPARTMENTS, getCategory } from "@/lib/categories";
 import type { AffiliateProduct } from "@/lib/types";
 
 export function AffiliatePanel({
   products,
   configured,
   trackingId,
+  pinCounts = {},
 }: {
   products: AffiliateProduct[];
   configured: boolean;
   trackingId: string;
+  pinCounts?: Record<string, number>;
 }) {
   const router = useRouter();
   const [name, setName] = useState("");
   const [asinOrUrl, setAsinOrUrl] = useState("");
   const [imageUrl, setImageUrl] = useState("");
   const [blurb, setBlurb] = useState("");
+  const [categoryId, setCategoryId] = useState("");
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -29,10 +33,10 @@ export function AffiliatePanel({
     e.preventDefault();
     setBusy(true);
     setMsg(null);
-    const result = await addAffiliateProductAction({ name, asinOrUrl, imageUrl, blurb });
+    const result = await addAffiliateProductAction({ name, asinOrUrl, imageUrl, blurb, categoryId: categoryId || null });
     setMsg({ ok: result.ok, text: result.message });
     setBusy(false);
-    if (result.ok) { setName(""); setAsinOrUrl(""); setImageUrl(""); setBlurb(""); router.refresh(); }
+    if (result.ok) { setName(""); setAsinOrUrl(""); setImageUrl(""); setBlurb(""); setCategoryId(""); router.refresh(); }
   }
 
   async function createPin(productId: string, destination: "amazon_landing" | "amazon_direct") {
@@ -76,6 +80,17 @@ export function AffiliatePanel({
           <div><label className="label" htmlFor="ap-url">Amazon product URL or ASIN *</label><input id="ap-url" className="input" required placeholder="https://www.amazon.in/dp/B0XXXXXXXX" value={asinOrUrl} onChange={(e) => setAsinOrUrl(e.target.value)} /></div>
           <div><label className="label" htmlFor="ap-img">Product image URL (optional)</label><input id="ap-img" className="input" placeholder="https://… (from Amazon product page or your CDN)" value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} /></div>
           <div><label className="label" htmlFor="ap-blurb">Short pitch for the landing page (optional)</label><input id="ap-blurb" className="input" placeholder="Why you picked it…" value={blurb} onChange={(e) => setBlurb(e.target.value)} /></div>
+          <div><label className="label" htmlFor="ap-cat">Category</label>
+            <select id="ap-cat" className="select" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+              <option value="">Uncategorized</option>
+              {DEPARTMENTS.map((d) => (
+                <optgroup key={d.id} label={d.label}>
+                  {CATEGORIES.filter((c) => c.departmentId === d.id).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                </optgroup>
+              ))}
+            </select>
+            <p className="hint">Pins from this product inherit the category + suggested board.</p>
+          </div>
           <div className="sm:col-span-2">
             <button type="submit" disabled={busy || !asinOrUrl.trim()} className="btn btn-primary btn-sm">
               {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} Add product
@@ -101,7 +116,7 @@ export function AffiliatePanel({
                   )}
                   <div className="min-w-0 flex-1">
                     <p className="font-extrabold leading-tight">{p.name}</p>
-                    <p className="mt-0.5 font-mono text-[11px] text-stone-400">{p.asin} · {p.marketplace}</p>
+                    <p className="mt-0.5 font-mono text-[11px] text-stone-400">{p.asin} · {p.marketplace}{p.categoryId && getCategory(p.categoryId) ? ` · ${getCategory(p.categoryId)!.label}` : ""} · {pinCounts[p.id] || 0} pin(s)</p>
                     {p.blurb && <p className="mt-1 line-clamp-2 text-sm text-stone-500">{p.blurb}</p>}
                   </div>
                   <span className="chip shrink-0" title="Outbound clicks through the landing page">

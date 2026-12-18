@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { hasTag, isAmazonUrl } from "@/lib/amazon";
+import { formatLabel } from "@/lib/categories";
 import {
   approvePinAction,
   cancelScheduleAction,
@@ -34,7 +35,7 @@ import {
 import { fmtDateFull, toLocalInputValue } from "@/lib/format";
 import type { Board, Pin } from "@/lib/types";
 
-export function PinEditor({ pin, boards, amazonConfigured = false }: { pin: Pin; boards: Board[]; amazonConfigured?: boolean }) {
+export function PinEditor({ pin, boards, amazonConfigured = false, affiliateProducts = [] }: { pin: Pin; boards: Board[]; amazonConfigured?: boolean; affiliateProducts?: Array<{ id: string; name: string }> }) {
   const router = useRouter();
   const [title, setTitle] = useState(pin.title);
   const [description, setDescription] = useState(pin.description);
@@ -117,6 +118,9 @@ export function PinEditor({ pin, boards, amazonConfigured = false }: { pin: Pin;
           <dl className="mt-2 space-y-1.5 text-stone-600">
             <div className="flex justify-between gap-3"><dt className="text-stone-400">Provider</dt><dd className="font-semibold">{pin.ai.provider}{pin.ai.model ? ` · ${pin.ai.model}` : ""}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-stone-400">Topic</dt><dd className="font-semibold text-right">{pin.ai.topic}</dd></div>
+            {pin.taxonomy && <div className="flex justify-between gap-3"><dt className="text-stone-400">Category</dt><dd className="font-semibold text-right">{pin.taxonomy.label}</dd></div>}
+            <div className="flex justify-between gap-3"><dt className="text-stone-400">Format</dt><dd className="font-semibold text-right">{formatLabel(pin.format)}</dd></div>
+            {pin.affiliateProductId && <div className="flex justify-between gap-3"><dt className="text-stone-400">Affiliate product</dt><dd className="font-semibold text-right">{affiliateProducts.find((p) => p.id === pin.affiliateProductId)?.name || pin.affiliateProductId}</dd></div>}
             <div className="flex justify-between gap-3"><dt className="text-stone-400">Generated</dt><dd className="font-semibold">{fmtDateFull(pin.ai.generatedAt)}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-stone-400">Approved</dt><dd className="font-semibold">{pin.reviewedAt ? `${pin.reviewedBy} · ${fmtDateFull(pin.reviewedAt)}` : "—"}</dd></div>
           </dl>

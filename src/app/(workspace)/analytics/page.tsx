@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { BarChart3 } from "lucide-react";
+import { AmazonReportImport } from "@/components/AmazonReportImport";
 import { StatCard, StatusPill } from "@/components/ui";
 import { fmtDate, fmtNum } from "@/lib/format";
 import { getDb } from "@/lib/store";
@@ -14,6 +15,17 @@ export default function AnalyticsPage() {
     { impressions: 0, saves: 0, clicks: 0 }
   );
   const saveRate = totals.impressions ? (totals.saves / totals.impressions) * 100 : 0;
+
+  // Best categories — grouped by the pin taxonomy (Pinterest metrics only).
+  const byCategory = new Map<string, { label: string; pins: number; impressions: number; saves: number; clicks: number }>();
+  for (const p of published) {
+    const label = p.taxonomy?.label || "Uncategorized";
+    const agg = byCategory.get(label) || { label, pins: 0, impressions: 0, saves: 0, clicks: 0 };
+    agg.pins += 1; agg.impressions += p.metrics.impressions; agg.saves += p.metrics.saves; agg.clicks += p.metrics.outboundClicks;
+    byCategory.set(label, agg);
+  }
+  const categoryRows = [...byCategory.values()].sort((a, b) => b.impressions - a.impressions);
+  const reportCurrency = [...new Set(db.amazonReportImports.map((r) => r.currencySymbol).filter(Boolean))] as string[];
 
   // Per-day totals across all snapshots (latest snapshot per pin per day wins roughly — sums are indicative).
   const byDay = new Map<string, number>();
@@ -58,6 +70,25 @@ export default function AnalyticsPage() {
       </section>
 
       <section className="card overflow-x-auto p-2 sm:p-4">
+        <h2 className="px-2 pt-2 font-extrabold">Best categories <span className="kbd-note">(Pinterest metrics by pin category)</span></h2>
+        {categoryRows.length === 0 ? (
+          <p className="p-6 text-center text-sm text-stone-500">No published pins yet — publish a few across categories and this ranking fills in.</p>
+        ) : (
+          <table className="tbl w-full min-w-[560px]">
+            <thead><tr><th>Category</th><th>Pins</th><th>Impressions</th><th>Saves</th><th>Outbound clicks</th></tr></thead>
+            <tbody>
+              {categoryRows.map((c) => (
+                <tr key={c.label}>
+                  <td className="font-bold">{c.label}</td><td>{c.pins}</td>
+                  <td className="font-bold">{fmtNum(c.impressions)}</td><td>{fmtNum(c.saves)}</td><td>{fmtNum(c.clicks)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      <section className="card overflow-x-auto p-2 sm:p-4">
         <h2 className="px-2 pt-2 font-extrabold">Per-pin performance</h2>
         {published.length === 0 ? (
           <p className="p-6 text-center text-sm text-stone-500">Nothing published yet — metrics appear here after the first successful publish.</p>
@@ -82,6 +113,36 @@ export default function AnalyticsPage() {
                 ))}
             </tbody>
           </table>
+        )}
+      </section>
+
+      <section className="card p-5">
+        <h2 className="font-extrabold">Affiliate earnings — Amazon report imports</h2>
+        <div className="mt-3 grid gap-3 sm:grid-cols-3 text-sm">
+          <p className="rounded-xl bg-stone-50 p-3"><b>A · Pinterest analytics</b><br/><span className="text-stone-500">Impressions, saves and outbound clicks from Pinterest (synced by the worker). Clicks are not sales.</span></p>
+          <p className="rounded-xl bg-stone-50 p-3"><b>B · PinPilot click analytics</b><br/><span className="text-stone-500">Landing-page outbound clicks counted here (see Affiliate page product cards), plus Pinterest outbound clicks above.</span></p>
+          <p className="rounded-xl bg-stone-50 p-3"><b>C · Amazon Associates reporting</b><br/><span className="text-stone-500">Orders and commission exist only in Amazon’s reports. Import your permitted earnings CSV — figures below are exactly what your file reported, never estimated.</span></p>
+        </div>
+        <div className="mt-4"><AmazonReportImport /></div>
+        {db.amazonReportImports.length === 0 ? (
+          <p className="mt-4 text-sm text-stone-500">No Amazon reports imported yet. Nothing here fabricates conversions or commission.</p>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="tbl w-full min-w-[620px]">
+              <thead><tr><th>Imported</th><th>File</th><th>Rows</th><th>Clicks (Amazon)</th><th>Orders</th><th>Earnings (Amazon)</th></tr></thead>
+              <tbody>
+                {db.amazonReportImports.map((r) => (
+                  <tr key={r.id}>
+                    <td className="whitespace-nowrap font-semibold">{fmtDate(r.importedAt)}</td>
+                    <td className="font-mono text-xs">{r.fileName}</td>
+                    <td>{r.totals.rows}</td><td>{fmtNum(r.totals.clicks)}</td><td className="font-bold">{fmtNum(r.totals.orders)}</td>
+                    <td className="font-bold">{r.currencySymbol || ""}{fmtNum(r.totals.earnings)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {reportCurrency.length > 1 && <p className="hint mt-2">Imports span multiple currencies ({reportCurrency.join(", ")}) — totals are shown per import, not merged.</p>}
+          </div>
         )}
       </section>
     </div>

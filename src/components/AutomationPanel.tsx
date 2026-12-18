@@ -12,6 +12,7 @@ import {
   updateSettingsAction,
 } from "@/lib/actions";
 import { ActionButton } from "@/components/ActionButton";
+import { CATEGORIES, DEPARTMENTS, PIN_FORMATS, getCategory } from "@/lib/categories";
 import { fmtDateFull, timeAgo } from "@/lib/format";
 import type { AutomationRule, AutomationSettings, Board, RuleFrequency } from "@/lib/types";
 
@@ -38,6 +39,8 @@ export function AutomationPanel({
   const [count, setCount] = useState(3);
   const [frequency, setFrequency] = useState<RuleFrequency>("daily");
   const [runAtTime, setRunAtTime] = useState("09:00");
+  const [ruleCategoryId, setRuleCategoryId] = useState("");
+  const [ruleFormat, setRuleFormat] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -46,6 +49,7 @@ export function AutomationPanel({
   const [maxAttempts, setMaxAttempts] = useState(settings.maxPublishAttempts);
   const [backoff, setBackoff] = useState(settings.backoffBaseSeconds);
   const [simulate, setSimulate] = useState(settings.simulateFailureOnce);
+  const [timezone, setTimezone] = useState(settings.timezone || "Asia/Kolkata");
 
   async function createRule(e: React.FormEvent) {
     e.preventDefault();
@@ -57,6 +61,7 @@ export function AutomationPanel({
       linkUrl: null,
       keywords: keywords.split(",").map((k) => k.trim()).filter(Boolean),
       countPerRun: count, frequency, runAtTime, enabled: true,
+      categoryId: ruleCategoryId || null, format: (ruleFormat || undefined) as never,
     });
     setMsg({ ok: result.ok, text: result.message });
     setBusy(false);
@@ -68,7 +73,7 @@ export function AutomationPanel({
     setBusy(true);
     setMsg(null);
     const result = await updateSettingsAction({
-      workerEnabled, maxPublishAttempts: maxAttempts, backoffBaseSeconds: backoff, simulateFailureOnce: simulate,
+      workerEnabled, maxPublishAttempts: maxAttempts, backoffBaseSeconds: backoff, simulateFailureOnce: simulate, timezone,
     });
     setMsg({ ok: result.ok, text: result.message });
     setBusy(false);
@@ -106,7 +111,7 @@ export function AutomationPanel({
               <div className="min-w-[200px] flex-1">
                 <p className="font-bold leading-tight">{rule.name} {!rule.enabled && <span className="kbd-note">(paused)</span>}</p>
                 <p className="text-xs text-stone-500">
-                  “{rule.topic}” · {rule.countPerRun} pin(s) · {FREQ_LABELS[rule.frequency]} at {rule.runAtTime}
+                  “{rule.topic}”{rule.categoryId && getCategory(rule.categoryId) ? ` · ${getCategory(rule.categoryId)!.label}` : ""} · {rule.countPerRun} pin(s) · {FREQ_LABELS[rule.frequency]} at {rule.runAtTime} ({settings.timezone || "Asia/Kolkata"})
                   {rule.enabled && rule.nextRunAt ? ` · next ${fmtDateFull(rule.nextRunAt)}` : ""}
                   {rule.lastRunAt ? ` · last run ${timeAgo(rule.lastRunAt)}` : ""}
                 </p>
@@ -137,6 +142,22 @@ export function AutomationPanel({
                 <option value="travel">Travel</option><option value="fashion">Fashion</option>
                 <option value="fitness">Fitness</option><option value="business">Business</option>
                 <option value="diy">DIY & crafts</option><option value="generic">General</option>
+              </select>
+            </div>
+            <div><label className="label" htmlFor="rcat">Category (optional)</label>
+              <select id="rcat" className="select" value={ruleCategoryId} onChange={(e) => setRuleCategoryId(e.target.value)}>
+                <option value="">No category</option>
+                {DEPARTMENTS.map((d) => (
+                  <optgroup key={d.id} label={d.label}>
+                    {CATEGORIES.filter((c) => c.departmentId === d.id).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                  </optgroup>
+                ))}
+              </select>
+            </div>
+            <div><label className="label" htmlFor="rfmt">Pin format (optional)</label>
+              <select id="rfmt" className="select" value={ruleFormat} onChange={(e) => setRuleFormat(e.target.value)}>
+                <option value="">Auto from category</option>
+                {PIN_FORMATS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
               </select>
             </div>
             <div className="sm:col-span-2"><label className="label" htmlFor="rtopic">Topic prompt</label><input id="rtopic" className="input" required placeholder="cozy home decor ideas for small spaces" value={topic} onChange={(e) => setTopic(e.target.value)} /></div>
@@ -172,6 +193,14 @@ export function AutomationPanel({
           </label>
           <div><label className="label" htmlFor="smax">Max publish attempts</label><input id="smax" type="number" min={1} max={6} className="input" value={maxAttempts} onChange={(e) => setMaxAttempts(Number(e.target.value))} /><p className="hint">Retryable errors only (network, 429, 5xx).</p></div>
           <div><label className="label" htmlFor="sback">Backoff base (seconds)</label><input id="sback" type="number" min={5} max={3600} className="input" value={backoff} onChange={(e) => setBackoff(Number(e.target.value))} /><p className="hint">Doubles each attempt: base, 2×, 4×…</p></div>
+        </div>
+        <div className="mt-4 max-w-sm">
+          <label className="label" htmlFor="stz">Scheduling timezone</label>
+          <input id="stz" className="input" list="tzlist" value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Asia/Kolkata" />
+          <datalist id="tzlist">
+            <option value="Asia/Kolkata" /><option value="UTC" /><option value="Asia/Dubai" /><option value="Europe/London" /><option value="America/New_York" /><option value="Australia/Sydney" />
+          </datalist>
+          <p className="hint">Rule run-times and “schedule for” times are interpreted in this zone. Instants are stored in UTC.</p>
         </div>
         <label className={`mt-4 flex items-start gap-2.5 rounded-xl border p-3.5 ${pinterestMode === "mock" ? "border-[#ede4d8]" : "opacity-50"}`}>
           <input type="checkbox" className="mt-0.5" checked={simulate} disabled={pinterestMode !== "mock"} onChange={(e) => setSimulate(e.target.checked)} />

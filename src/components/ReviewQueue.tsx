@@ -140,6 +140,7 @@ export function ReviewQueue({ pins, boards }: { pins: Pin[]; boards: Board[] }) 
                   <div className="mt-2 flex flex-wrap gap-1">
                     {pin.keywords.slice(0, 3).map((k) => <span key={k} className="keyword-pill">#{k.replace(/\s+/g, "")}</span>)}
                   </div>
+                  {pin.taxonomy && <p className="mt-2"><span className="chip" style={{ fontSize: ".68rem" }}>{pin.taxonomy.label}</span></p>}
                   <p className="mt-3 text-xs text-stone-500">
                     {boardName(boards, pin.boardId)}
                     {pin.status === "scheduled" && pin.scheduledAt ? ` · ${fmtDate(pin.scheduledAt)}` : ""}

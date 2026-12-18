@@ -73,6 +73,10 @@ export interface PinMetrics {
   outboundClicks: number;
 }
 
+export type PinFormatId =
+  | "product_recommendation" | "collection" | "comparison" | "top5" | "top10"
+  | "outfit_inspiration" | "educational" | "tutorial";
+
 export interface Pin {
   id: string;
   userId: string;
@@ -83,6 +87,10 @@ export interface Pin {
   altText: string;
   linkUrl: string | null;
   keywords: string[];
+  hashtags?: string[];
+  taxonomy?: { departmentId: string; categoryId: string; label: string } | null;
+  format?: PinFormatId;
+  affiliateProductId?: string | null;
   imageAssetId: string | null;
   imageUrl: string | null;
   status: PinStatus;
@@ -151,8 +159,22 @@ export interface AuditLog {
   createdAt: string;
 }
 
+export interface ImportedAmazonReportRecord {
+  id: string;
+  fileName: string;
+  importedAt: string;
+  rows: Array<{
+    date: string | null; trackingId: string | null; asin: string | null;
+    product: string | null; clicks: number | null; orders: number | null; earnings: number | null;
+  }>;
+  totals: { rows: number; clicks: number; orders: number; earnings: number; skipped: number };
+  currencySymbol: string | null;
+}
+
 export interface AutomationRule {
   id: string;
+  categoryId?: string | null;
+  format?: PinFormatId;
   userId: string;
   name: string;
   topic: string;
@@ -171,6 +193,7 @@ export interface AutomationRule {
 }
 
 export interface AutomationSettings {
+  timezone: string;
   workerEnabled: boolean;
   maxPublishAttempts: number;
   backoffBaseSeconds: number;
@@ -191,6 +214,7 @@ export interface AmazonSettings {
 
 export interface AffiliateProduct {
   id: string;
+  categoryId?: string | null;
   name: string;
   slug: string;
   asin: string;
@@ -217,6 +241,7 @@ export interface Db {
   publishAttempts: PublishAttempt[];
   analyticsSnapshots: AnalyticsSnapshot[];
   auditLogs: AuditLog[];
+  amazonReportImports: ImportedAmazonReportRecord[];
   automationRules: AutomationRule[];
   settings: AutomationSettings;
 }
@@ -234,6 +259,8 @@ export interface GenerateBrief {
   connectionId?: string | null;
   count: number;
   imageStyle?: string;
+  categoryId?: string | null;
+  format?: PinFormatId;
   /** Compose destination link per pin (default website). */
   destinationType?: PinDestination;
   /** For amazon_landing/amazon_direct: resolve link from this saved product. */

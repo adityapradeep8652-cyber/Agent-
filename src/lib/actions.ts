@@ -14,11 +14,12 @@ import {
   validateTrackingId,
   withDisclosure,
 } from "./amazon";
+import { parseAmazonReport } from "./amazonReport";
 import { createPinsFromBrief, regenerateCopyForPin, regenerateImageForPin } from "./ai";
 import { invalidateApproval, nextRunForRule, runAutomationTick } from "./automation";
 import { createBoard as pinterestCreateBoard, listBoards, pinterestMode } from "./pinterest";
 import { audit, generatedDir, getDb, ownerId, resetDemoData, saveDb, snapshotHash } from "./store";
-import type { AutomationRule, BoardPrivacy, GenerateBrief, PinDestination, RuleFrequency } from "./types";
+import type { AutomationRule, BoardPrivacy, GenerateBrief, PinDestination, PinFormatId, RuleFrequency } from "./types";
 
 export interface ActionResult {
   ok: boolean;
@@ -120,10 +121,12 @@ export async function submitPinAction(pinId: string): Promise<ActionResult> {
   const db = getDb();
   const pin = db.pins.find((p) => p.id === pinId);
   if (!pin) return { ok: false, message: "Pin not found." };
+  const wasFailed = pin.status === "failed";
   pin.status = "pending_review";
   pin.rejectionReason = null;
   pin.lastError = null;
   pin.nextRetryAt = null;
+  if (wasFailed) pin.publishAttempts = 0; // fresh retry budget after a human fix (attempt history is kept)
   pin.approvedSnapshotHash = null;
   pin.updatedAt = new Date().toISOString();
   audit(db, "pin.submitted_for_review", "pin", pin.id, {});
@@ -140,6 +143,7 @@ function approveInDb(db: ReturnType<typeof getDb>, pinId: string, scheduledAt?: 
   }
   if (!pin.boardId) return { ok: false, message: "Choose a board before approving." };
   if (!pin.imageUrl) return { ok: false, message: "Generate or upload an image before approving." };
+  if (pin.status === "failed") pin.publishAttempts = 0; // human fixed it — fresh retry budget
   pin.reviewedBy = actor(db);
   pin.reviewedAt = new Date().toISOString();
   pin.rejectionReason = null;
@@ -375,12 +379,15 @@ export async function createBoardAction(
 export async function createRuleAction(input: {
   name: string; topic: string; niche: string; boardId: string | null; linkUrl: string | null;
   keywords: string[]; countPerRun: number; frequency: RuleFrequency; runAtTime: string; enabled: boolean;
+  categoryId?: string | null; format?: PinFormatId;
 }): Promise<ActionResult> {
   const db = getDb();
   if (!input.topic.trim()) return { ok: false, message: "Rule topic is required." };
   const rule: AutomationRule = {
     id: `rule-${randomUUID().slice(0, 10)}`,
     userId: ownerId(),
+    categoryId: input.categoryId || null,
+    format: input.format,
     name: input.name.trim() || `Generate: ${input.topic.slice(0, 40)}`,
     topic: input.topic.trim(),
     niche: input.niche || "generic",
@@ -396,7 +403,7 @@ export async function createRuleAction(input: {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
-  rule.nextRunAt = nextRunForRule(rule);
+  rule.nextRunAt = nextRunForRule(rule, new Date(), db.settings.timezone || "Asia/Kolkata");
   db.automationRules.unshift(rule);
   audit(db, "automation.rule_created", "automation_rule", rule.id, { name: rule.name });
   saveDb(db);
@@ -409,7 +416,7 @@ export async function toggleRuleAction(ruleId: string, enabled: boolean): Promis
   const rule = db.automationRules.find((r) => r.id === ruleId);
   if (!rule) return { ok: false, message: "Rule not found." };
   rule.enabled = enabled;
-  rule.nextRunAt = enabled ? nextRunForRule(rule) : rule.nextRunAt;
+  rule.nextRunAt = enabled ? nextRunForRule(rule, new Date(), db.settings.timezone || "Asia/Kolkata") : rule.nextRunAt;
   rule.updatedAt = new Date().toISOString();
   saveDb(db);
   refresh("/automation");
@@ -430,10 +437,10 @@ export async function runRuleNowAction(ruleId: string): Promise<ActionResult> {
   if (!rule) return { ok: false, message: "Rule not found." };
   const created = await createPinsFromBrief(db, {
     topic: rule.topic, niche: rule.niche, linkUrl: rule.linkUrl, keywords: rule.keywords,
-    boardId: rule.boardId, count: rule.countPerRun,
+    boardId: rule.boardId, categoryId: rule.categoryId || undefined, format: rule.format, count: rule.countPerRun,
   }, actor(db));
   rule.lastRunAt = new Date().toISOString();
-  rule.nextRunAt = nextRunForRule(rule);
+  rule.nextRunAt = nextRunForRule(rule, new Date(), db.settings.timezone || "Asia/Kolkata");
   rule.updatedAt = new Date().toISOString();
   audit(db, "automation.rule_ran", "automation_rule", rule.id, { generated: created.length, manual: true });
   saveDb(db);
@@ -443,8 +450,17 @@ export async function runRuleNowAction(ruleId: string): Promise<ActionResult> {
 
 export async function updateSettingsAction(input: {
   workerEnabled: boolean; maxPublishAttempts: number; backoffBaseSeconds: number; simulateFailureOnce: boolean;
+  timezone?: string;
 }): Promise<ActionResult> {
   const db = getDb();
+  if (input.timezone) {
+    try {
+      Intl.DateTimeFormat(undefined, { timeZone: input.timezone });
+    } catch {
+      return { ok: false, message: `“${input.timezone}” is not a valid IANA timezone (e.g. Asia/Kolkata).` };
+    }
+    db.settings.timezone = input.timezone;
+  }
   db.settings.workerEnabled = input.workerEnabled;
   db.settings.maxPublishAttempts = Math.max(1, Math.min(6, input.maxPublishAttempts || 3));
   db.settings.backoffBaseSeconds = Math.max(5, Math.min(3600, input.backoffBaseSeconds || 30));
@@ -518,6 +534,7 @@ export async function addAffiliateProductAction(input: {
   asinOrUrl: string;
   imageUrl?: string;
   blurb?: string;
+  categoryId?: string | null;
 }): Promise<ActionResult> {
   const db = getDb();
   const asin = extractAsin(input.asinOrUrl || "");
@@ -532,6 +549,7 @@ export async function addAffiliateProductAction(input: {
   while (db.affiliateProducts.some((p) => p.slug === slug)) slug = `${slugify(name)}-${n++}`;
   const product = {
     id: `prod-${randomUUID().slice(0, 10)}`,
+    categoryId: input.categoryId || null,
     name,
     slug,
     asin,
@@ -576,7 +594,7 @@ export async function createPinFromProductAction(
     {
       topic: product.name,
       niche: "shopping",
-      boardId: db.boards[0]?.id ?? null,
+      categoryId: product.categoryId || undefined,
       linkUrl: destinationType === "amazon_direct" ? product.affiliateUrl : null,
       keywords: [],
       count: 1,
@@ -626,4 +644,37 @@ export async function convertPinLinkAction(pinId: string): Promise<ActionResult>
   saveDb(db);
   refresh(`/pins/${pinId}`, "/pins");
   return { ok: true, message: "Converted to your tagged Amazon link (with disclosure). If this pin was approved, it returned to review." };
+}
+
+/** Imports a permitted Amazon Associates earnings-report CSV (manual route — no commission API). */
+export async function importAmazonReportAction(fileName: string, csvText: string): Promise<ActionResult> {
+  if (!csvText || csvText.length > 2_000_000) {
+    return { ok: false, message: "Report file is empty or too large (2 MB max)." };
+  }
+  const parsed = parseAmazonReport(csvText);
+  if (parsed.rows.length === 0) {
+    return {
+      ok: false,
+      message: "No data rows recognized. Export the Earnings report CSV from Associates Central (columns like Date, Tracking ID, ASIN, Clicks, Orders, Earnings) and import that file.",
+    };
+  }
+  const db = getDb();
+  const record = {
+    id: `report-${randomUUID().slice(0, 10)}`,
+    fileName: (fileName || "amazon-report.csv").slice(0, 200),
+    importedAt: new Date().toISOString(),
+    rows: parsed.rows,
+    totals: parsed.totals,
+    currencySymbol: parsed.currencySymbol,
+  };
+  db.amazonReportImports.unshift(record);
+  audit(db, "amazon.report_imported", "amazon_report", record.id, {
+    fileName: record.fileName, rows: parsed.totals.rows, orders: parsed.totals.orders, earnings: parsed.totals.earnings,
+  });
+  saveDb(db);
+  refresh("/analytics", "/affiliate");
+  return {
+    ok: true,
+    message: `Imported ${parsed.totals.rows} row(s): ${parsed.totals.orders} order(s), ${parsed.currencySymbol || ""}${parsed.totals.earnings} earnings (per your Amazon report — not a live API sync).`,
+  };
 }
