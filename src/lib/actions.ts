@@ -1,0 +1,450 @@
+"use server";
+
+import { randomUUID } from "crypto";
+import { mkdirSync, writeFileSync } from "fs";
+import path from "path";
+import { revalidatePath } from "next/cache";
+import { createPinsFromBrief, regenerateCopyForPin, regenerateImageForPin } from "./ai";
+import { invalidateApproval, nextRunForRule, runAutomationTick } from "./automation";
+import { createBoard as pinterestCreateBoard, listBoards, pinterestMode } from "./pinterest";
+import { audit, generatedDir, getDb, ownerId, resetDemoData, saveDb, snapshotHash } from "./store";
+import type { AutomationRule, BoardPrivacy, GenerateBrief, RuleFrequency } from "./types";
+
+export interface ActionResult {
+  ok: boolean;
+  message: string;
+  id?: string;
+}
+
+function refresh(...paths: string[]) {
+  for (const p of paths) revalidatePath(p);
+}
+
+function actor(db: ReturnType<typeof getDb>): string {
+  return db.users.find((u) => u.id === ownerId())?.email || "owner@pinpilot.local";
+}
+
+// ── Generation ──────────────────────────────────────────────────────────────
+
+export async function generatePinsAction(input: GenerateBrief & { audience?: string; tone?: string; imageStyle?: string }): Promise<ActionResult> {
+  if (!input.topic?.trim()) return { ok: false, message: "Give the AI a topic first." };
+  const db = getDb();
+  const created = await createPinsFromBrief(db, { ...input, topic: input.topic.trim() }, actor(db));
+  saveDb(db);
+  refresh("/pins", "/");
+  return {
+    ok: true,
+    message: `Generated ${created.length} pin(s) — they're in the review queue. Nothing publishes until you approve.`,
+    id: created[0]?.id,
+  };
+}
+
+export async function regenerateCopyAction(pinId: string): Promise<ActionResult> {
+  await regenerateCopyForPin(pinId);
+  refresh(`/pins/${pinId}`, "/pins");
+  return { ok: true, message: "Fresh AI copy generated. If this pin was approved, it returned to the review queue." };
+}
+
+export async function regenerateImageAction(pinId: string): Promise<ActionResult> {
+  await regenerateImageForPin(pinId);
+  refresh(`/pins/${pinId}`, "/pins");
+  return { ok: true, message: "New pin image generated." };
+}
+
+export async function uploadPinImageAction(pinId: string, formData: FormData): Promise<ActionResult> {
+  const file = formData.get("image");
+  if (!(file instanceof File) || file.size === 0) return { ok: false, message: "Choose an image file first." };
+  const allowed: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
+  const ext = allowed[file.type];
+  if (!ext) return { ok: false, message: "Use a PNG, JPEG or WebP image (Pinterest accepts PNG/JPEG)." };
+  if (file.size > 20 * 1024 * 1024) return { ok: false, message: "Image must be under 20 MB." };
+  const db = getDb();
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin) return { ok: false, message: "Pin not found." };
+  const id = `asset-${randomUUID().slice(0, 12)}`;
+  const filename = `${id}.${ext}`;
+  mkdirSync(generatedDir(), { recursive: true });
+  writeFileSync(path.join(generatedDir(), filename), Buffer.from(await file.arrayBuffer()));
+  db.imageAssets.unshift({
+    id, userId: ownerId(), kind: "upload", provider: "upload", model: null, prompt: "User upload",
+    url: `/generated/${filename}`, mime: file.type, width: 1000, height: 1500, sizeBytes: file.size,
+    createdAt: new Date().toISOString(),
+  });
+  pin.imageAssetId = id;
+  pin.imageUrl = `/generated/${filename}`;
+  pin.updatedAt = new Date().toISOString();
+  invalidateApproval(pin);
+  audit(db, "pin.image_uploaded", "pin", pin.id, { mime: file.type });
+  saveDb(db);
+  refresh(`/pins/${pinId}`, "/pins");
+  return { ok: true, message: "Image uploaded (PNG/JPEG can be sent to Pinterest as-is)." };
+}
+
+// ── Review workflow (mandatory manual approval) ─────────────────────────────
+
+export async function updatePinAction(
+  pinId: string,
+  fields: { title: string; description: string; altText: string; linkUrl: string; boardId: string; keywords: string }
+): Promise<ActionResult> {
+  if (fields.title.trim().length > 100) return { ok: false, message: "Title must be 100 characters or fewer (Pinterest limit)." };
+  if (fields.description.trim().length > 800) return { ok: false, message: "Description must be 800 characters or fewer." };
+  if (fields.altText.trim().length > 500) return { ok: false, message: "Alt text must be 500 characters or fewer." };
+  const db = getDb();
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin) return { ok: false, message: "Pin not found." };
+  pin.title = fields.title.trim();
+  pin.description = fields.description.trim();
+  pin.altText = fields.altText.trim();
+  pin.linkUrl = fields.linkUrl.trim() || null;
+  pin.boardId = fields.boardId || null;
+  pin.keywords = Array.from(new Set(fields.keywords.split(",").map((k) => k.trim().toLowerCase()).filter(Boolean))).slice(0, 12);
+  pin.updatedAt = new Date().toISOString();
+  invalidateApproval(pin);
+  audit(db, "pin.updated", "pin", pin.id, { status: pin.status });
+  saveDb(db);
+  refresh(`/pins/${pinId}`, "/pins", "/schedule");
+  return { ok: true, message: "Saved." };
+}
+
+export async function submitPinAction(pinId: string): Promise<ActionResult> {
+  const db = getDb();
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin) return { ok: false, message: "Pin not found." };
+  pin.status = "pending_review";
+  pin.rejectionReason = null;
+  pin.lastError = null;
+  pin.nextRetryAt = null;
+  pin.approvedSnapshotHash = null;
+  pin.updatedAt = new Date().toISOString();
+  audit(db, "pin.submitted_for_review", "pin", pin.id, {});
+  saveDb(db);
+  refresh(`/pins/${pinId}`, "/pins");
+  return { ok: true, message: "Sent to the review queue." };
+}
+
+function approveInDb(db: ReturnType<typeof getDb>, pinId: string, scheduledAt?: string | null): ActionResult {
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin) return { ok: false, message: "Pin not found." };
+  if (!["pending_review", "draft", "rejected", "failed"].includes(pin.status)) {
+    return { ok: false, message: `This pin is ${pin.status} and can't be approved right now.` };
+  }
+  if (!pin.boardId) return { ok: false, message: "Choose a board before approving." };
+  if (!pin.imageUrl) return { ok: false, message: "Generate or upload an image before approving." };
+  pin.reviewedBy = actor(db);
+  pin.reviewedAt = new Date().toISOString();
+  pin.rejectionReason = null;
+  pin.lastError = null;
+  pin.approvedSnapshotHash = snapshotHash(pin);
+  if (scheduledAt) {
+    pin.status = "scheduled";
+    pin.scheduledAt = scheduledAt;
+  } else {
+    pin.status = "approved";
+    pin.scheduledAt = null;
+  }
+  pin.updatedAt = new Date().toISOString();
+  audit(db, scheduledAt ? "pin.approved_and_scheduled" : "pin.approved", "pin", pin.id, { scheduledAt });
+  return { ok: true, message: scheduledAt ? "Approved and scheduled." : "Approved — ready to publish on schedule or now.", id: pin.id };
+}
+
+export async function approvePinAction(pinId: string, scheduledAtIso?: string | null): Promise<ActionResult> {
+  const db = getDb();
+  const result = approveInDb(db, pinId, scheduledAtIso || null);
+  if (result.ok) saveDb(db);
+  refresh(`/pins/${pinId}`, "/pins", "/schedule", "/");
+  return result;
+}
+
+export async function bulkApproveAction(pinIds: string[]): Promise<ActionResult> {
+  const db = getDb();
+  let ok = 0;
+  for (const id of pinIds) if (approveInDb(db, id).ok) ok++;
+  saveDb(db);
+  refresh("/pins", "/");
+  return { ok: true, message: `Approved ${ok} of ${pinIds.length} pin(s). Scheduling/publishing is your call per pin.` };
+}
+
+export async function rejectPinAction(pinId: string, reason: string): Promise<ActionResult> {
+  const db = getDb();
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin) return { ok: false, message: "Pin not found." };
+  pin.status = "rejected";
+  pin.rejectionReason = reason.trim() || "Rejected in review.";
+  pin.approvedSnapshotHash = null;
+  pin.scheduledAt = null;
+  pin.reviewedBy = actor(db);
+  pin.reviewedAt = new Date().toISOString();
+  pin.updatedAt = new Date().toISOString();
+  audit(db, "pin.rejected", "pin", pin.id, { reason: pin.rejectionReason });
+  saveDb(db);
+  refresh(`/pins/${pinId}`, "/pins", "/");
+  return { ok: true, message: "Rejected. Edit it and resubmit when ready." };
+}
+
+export async function schedulePinAction(pinId: string, scheduledAtIso: string): Promise<ActionResult> {
+  const db = getDb();
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin) return { ok: false, message: "Pin not found." };
+  if (pin.status !== "approved") return { ok: false, message: "Approve the pin first, then schedule it." };
+  const at = new Date(scheduledAtIso);
+  if (Number.isNaN(at.getTime())) return { ok: false, message: "Pick a valid date and time." };
+  pin.status = "scheduled";
+  pin.scheduledAt = at.toISOString();
+  pin.updatedAt = new Date().toISOString();
+  audit(db, "pin.scheduled", "pin", pin.id, { scheduledAt: pin.scheduledAt });
+  saveDb(db);
+  refresh(`/pins/${pinId}`, "/schedule", "/pins");
+  return { ok: true, message: "Scheduled. The automation worker will publish it when due." };
+}
+
+export async function cancelScheduleAction(pinId: string): Promise<ActionResult> {
+  const db = getDb();
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin || pin.status !== "scheduled") return { ok: false, message: "Only scheduled pins can be unscheduled." };
+  pin.status = "approved";
+  pin.scheduledAt = null;
+  pin.nextRetryAt = null;
+  pin.updatedAt = new Date().toISOString();
+  audit(db, "pin.schedule_cancelled", "pin", pin.id, {});
+  saveDb(db);
+  refresh(`/pins/${pinId}`, "/schedule", "/pins");
+  return { ok: true, message: "Schedule cancelled — pin is approved and waiting." };
+}
+
+export async function publishNowAction(pinId: string): Promise<ActionResult> {
+  const db = getDb();
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin) return { ok: false, message: "Pin not found." };
+  if (pin.status === "approved") {
+    pin.status = "scheduled";
+    pin.scheduledAt = new Date().toISOString();
+  } else if (pin.status === "scheduled") {
+    pin.scheduledAt = new Date().toISOString();
+  } else {
+    return { ok: false, message: "Only approved pins can be published. Manual approval comes first." };
+  }
+  audit(db, "pin.publish_now_requested", "pin", pin.id, {});
+  saveDb(db);
+  const summary = await runAutomationTick("manual publish");
+  refresh(`/pins/${pinId}`, "/pins", "/history", "/schedule", "/");
+  return { ok: true, message: summary };
+}
+
+export async function duplicatePinAction(pinId: string): Promise<ActionResult> {
+  const db = getDb();
+  const src = db.pins.find((p) => p.id === pinId);
+  if (!src) return { ok: false, message: "Pin not found." };
+  const copy: typeof src = {
+    ...src,
+    id: `pin-${randomUUID().slice(0, 12)}`,
+    title: src.title.slice(0, 92),
+    status: "draft",
+    reviewedBy: null,
+    reviewedAt: null,
+    rejectionReason: null,
+    scheduledAt: null,
+    publishedAt: null,
+    pinterestPinId: null,
+    pinterestPinUrl: null,
+    publishAttempts: 0,
+    nextRetryAt: null,
+    lastError: null,
+    approvedSnapshotHash: null,
+    metrics: { impressions: 0, saves: 0, outboundClicks: 0 },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  db.pins.unshift(copy);
+  audit(db, "pin.duplicated", "pin", copy.id, { from: src.id });
+  saveDb(db);
+  refresh("/pins");
+  return { ok: true, message: "Duplicated as a draft.", id: copy.id };
+}
+
+export async function deletePinAction(pinId: string): Promise<ActionResult> {
+  const db = getDb();
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin) return { ok: false, message: "Pin not found." };
+  if (pin.status === "published") return { ok: false, message: "Published pins stay in your history. Delete them on Pinterest itself if needed." };
+  db.pins = db.pins.filter((p) => p.id !== pinId);
+  db.publishAttempts = db.publishAttempts.filter((a) => a.pinId !== pinId);
+  audit(db, "pin.deleted", "pin", pinId, { title: pin.title });
+  saveDb(db);
+  refresh("/pins", "/history", "/");
+  return { ok: true, message: "Pin deleted." };
+}
+
+// ── Pinterest connections & boards ──────────────────────────────────────────
+
+export async function connectMockAction(): Promise<ActionResult> {
+  const db = getDb();
+  const existing = db.connections.find((c) => c.mode === "mock");
+  if (existing) {
+    existing.status = "connected";
+    existing.updatedAt = new Date().toISOString();
+    saveDb(db);
+    refresh("/settings", "/boards");
+    return { ok: true, message: "Mock Pinterest account reconnected." };
+  }
+  return { ok: false, message: "No mock connection found — reset demo data in Settings." };
+}
+
+export async function disconnectAction(connectionId: string): Promise<ActionResult> {
+  const db = getDb();
+  const conn = db.connections.find((c) => c.id === connectionId);
+  if (!conn) return { ok: false, message: "Connection not found." };
+  conn.status = "revoked";
+  conn.updatedAt = new Date().toISOString();
+  audit(db, "pinterest.disconnected", "connection", conn.id, { mode: conn.mode });
+  saveDb(db);
+  refresh("/settings", "/");
+  return { ok: true, message: "Disconnected locally. Scheduled pins on this account will fail safely until you reconnect." };
+}
+
+export async function syncBoardsAction(connectionId: string): Promise<ActionResult> {
+  const db = getDb();
+  const conn = db.connections.find((c) => c.id === connectionId);
+  if (!conn) return { ok: false, message: "Connection not found." };
+  try {
+    const remote = await listBoards(db, conn);
+    let added = 0;
+    for (const remoteBoard of remote) {
+      const existing = db.boards.find((b) => b.connectionId === conn.id && b.pinterestBoardId === remoteBoard.pinterestBoardId);
+      if (existing) {
+        existing.name = remoteBoard.name;
+        existing.description = remoteBoard.description;
+        existing.privacy = remoteBoard.privacy;
+        existing.pinCount = remoteBoard.pinCount;
+        existing.lastSyncedAt = remoteBoard.lastSyncedAt;
+      } else {
+        db.boards.push({ id: `board-${randomUUID().slice(0, 10)}`, connectionId: conn.id, ...remoteBoard });
+        added++;
+      }
+    }
+    audit(db, "pinterest.boards_synced", "connection", conn.id, { count: remote.length, added });
+    saveDb(db);
+    refresh("/boards", "/settings");
+    return { ok: true, message: `Synced ${remote.length} board(s)${added ? `, ${added} new` : ""} (${conn.mode}).` };
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : "Board sync failed." };
+  }
+}
+
+export async function createBoardAction(
+  connectionId: string,
+  name: string,
+  description: string,
+  privacy: BoardPrivacy
+): Promise<ActionResult> {
+  const db = getDb();
+  const conn = db.connections.find((c) => c.id === connectionId && c.status === "connected");
+  if (!conn) return { ok: false, message: "Connect a Pinterest account first." };
+  if (!name.trim()) return { ok: false, message: "Board name is required." };
+  try {
+    const created = await pinterestCreateBoard(db, conn, { name: name.trim(), description: description.trim(), privacy });
+    db.boards.unshift({ id: `board-${randomUUID().slice(0, 10)}`, connectionId: conn.id, ...created });
+    audit(db, "pinterest.board_created", "board", created.pinterestBoardId, { name: created.name });
+    saveDb(db);
+    refresh("/boards");
+    return { ok: true, message: `Board "${created.name}" created (${conn.mode}).` };
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : "Could not create board." };
+  }
+}
+
+// ── Automation rules & settings ─────────────────────────────────────────────
+
+export async function createRuleAction(input: {
+  name: string; topic: string; niche: string; boardId: string | null; linkUrl: string | null;
+  keywords: string[]; countPerRun: number; frequency: RuleFrequency; runAtTime: string; enabled: boolean;
+}): Promise<ActionResult> {
+  const db = getDb();
+  if (!input.topic.trim()) return { ok: false, message: "Rule topic is required." };
+  const rule: AutomationRule = {
+    id: `rule-${randomUUID().slice(0, 10)}`,
+    userId: ownerId(),
+    name: input.name.trim() || `Generate: ${input.topic.slice(0, 40)}`,
+    topic: input.topic.trim(),
+    niche: input.niche || "generic",
+    boardId: input.boardId,
+    linkUrl: input.linkUrl,
+    keywords: input.keywords,
+    countPerRun: Math.max(1, Math.min(10, input.countPerRun || 1)),
+    frequency: input.frequency || "daily",
+    runAtTime: input.runAtTime || "09:00",
+    enabled: input.enabled,
+    lastRunAt: null,
+    nextRunAt: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  rule.nextRunAt = nextRunForRule(rule);
+  db.automationRules.unshift(rule);
+  audit(db, "automation.rule_created", "automation_rule", rule.id, { name: rule.name });
+  saveDb(db);
+  refresh("/automation");
+  return { ok: true, message: `Rule saved. Next run: ${new Date(rule.nextRunAt).toLocaleString()}. Generated pins always wait for your approval.` };
+}
+
+export async function toggleRuleAction(ruleId: string, enabled: boolean): Promise<ActionResult> {
+  const db = getDb();
+  const rule = db.automationRules.find((r) => r.id === ruleId);
+  if (!rule) return { ok: false, message: "Rule not found." };
+  rule.enabled = enabled;
+  rule.nextRunAt = enabled ? nextRunForRule(rule) : rule.nextRunAt;
+  rule.updatedAt = new Date().toISOString();
+  saveDb(db);
+  refresh("/automation");
+  return { ok: true, message: enabled ? "Rule enabled." : "Rule paused." };
+}
+
+export async function deleteRuleAction(ruleId: string): Promise<ActionResult> {
+  const db = getDb();
+  db.automationRules = db.automationRules.filter((r) => r.id !== ruleId);
+  saveDb(db);
+  refresh("/automation");
+  return { ok: true, message: "Rule deleted." };
+}
+
+export async function runRuleNowAction(ruleId: string): Promise<ActionResult> {
+  const db = getDb();
+  const rule = db.automationRules.find((r) => r.id === ruleId);
+  if (!rule) return { ok: false, message: "Rule not found." };
+  const created = await createPinsFromBrief(db, {
+    topic: rule.topic, niche: rule.niche, linkUrl: rule.linkUrl, keywords: rule.keywords,
+    boardId: rule.boardId, count: rule.countPerRun,
+  }, actor(db));
+  rule.lastRunAt = new Date().toISOString();
+  rule.nextRunAt = nextRunForRule(rule);
+  rule.updatedAt = new Date().toISOString();
+  audit(db, "automation.rule_ran", "automation_rule", rule.id, { generated: created.length, manual: true });
+  saveDb(db);
+  refresh("/automation", "/pins", "/");
+  return { ok: true, message: `Generated ${created.length} pin(s) into the review queue.` };
+}
+
+export async function updateSettingsAction(input: {
+  workerEnabled: boolean; maxPublishAttempts: number; backoffBaseSeconds: number; simulateFailureOnce: boolean;
+}): Promise<ActionResult> {
+  const db = getDb();
+  db.settings.workerEnabled = input.workerEnabled;
+  db.settings.maxPublishAttempts = Math.max(1, Math.min(6, input.maxPublishAttempts || 3));
+  db.settings.backoffBaseSeconds = Math.max(5, Math.min(3600, input.backoffBaseSeconds || 30));
+  db.settings.simulateFailureOnce = Boolean(input.simulateFailureOnce) && pinterestMode() === "mock";
+  audit(db, "automation.settings_updated", "system", "settings", { ...input });
+  saveDb(db);
+  refresh("/automation", "/settings", "/");
+  return { ok: true, message: "Automation settings saved." };
+}
+
+export async function runTickNowAction(): Promise<ActionResult> {
+  const summary = await runAutomationTick("manual button");
+  refresh("/", "/pins", "/history", "/schedule", "/analytics", "/automation");
+  return { ok: true, message: summary };
+}
+
+export async function resetDemoAction(): Promise<ActionResult> {
+  resetDemoData();
+  refresh("/", "/pins", "/boards", "/schedule", "/history", "/analytics", "/automation", "/settings");
+  return { ok: true, message: "Demo data reset to the seeded workspace." };
+}

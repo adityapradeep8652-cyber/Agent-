@@ -1,0 +1,16 @@
+node_modules/
+.next/
+out/
+.env
+.env.local
+.env*.local
+data/*.json
+data/*.tmp
+data/generated/*
+!data/generated/.gitkeep
+public/generated/*
+!public/generated/.gitkeep
+*.log
+.DS_Store
+
+*.tsbuildinfo

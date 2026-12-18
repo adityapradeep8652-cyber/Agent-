@@ -1,0 +1,160 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { Loader2, Sparkles, Wand2 } from "lucide-react";
+import { generatePinsAction } from "@/lib/actions";
+import type { Board } from "@/lib/types";
+
+const NICHES = [
+  { value: "home", label: "Home & living" },
+  { value: "food", label: "Food & recipes" },
+  { value: "travel", label: "Travel" },
+  { value: "fashion", label: "Fashion & style" },
+  { value: "fitness", label: "Fitness & wellness" },
+  { value: "business", label: "Business & creators" },
+  { value: "diy", label: "DIY & crafts" },
+  { value: "generic", label: "General" },
+];
+
+const EXAMPLES = [
+  { topic: "cozy fall decor for small apartments", niche: "home" },
+  { topic: "15 minute one pan dinners for busy weeknights", niche: "food" },
+  { topic: "carry on only packing essentials for Europe", niche: "travel" },
+  { topic: "beginner houseplants that survive low light", niche: "home" },
+];
+
+export function GenerateForm({ boards, aiProvider }: { boards: Board[]; aiProvider: string }) {
+  const router = useRouter();
+  const [topic, setTopic] = useState("");
+  const [niche, setNiche] = useState("home");
+  const [audience, setAudience] = useState("");
+  const [tone, setTone] = useState("friendly and practical");
+  const [linkUrl, setLinkUrl] = useState("");
+  const [keywords, setKeywords] = useState("");
+  const [boardId, setBoardId] = useState(boards[0]?.id || "");
+  const [count, setCount] = useState(3);
+  const [imageStyle, setImageStyle] = useState("Bright, clean, highly saveable photo style with soft natural light.");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      const result = await generatePinsAction({
+        topic, niche, audience, tone,
+        linkUrl: linkUrl.trim() || null,
+        keywords: keywords.split(",").map((k) => k.trim()).filter(Boolean),
+        boardId: boardId || null,
+        count, imageStyle,
+      });
+      if (result.ok) {
+        setMsg({ ok: true, text: result.message });
+        router.push(result.id ? `/pins/${result.id}` : "/pins");
+        router.refresh();
+      } else {
+        setMsg({ ok: false, text: result.message });
+      }
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : "Generation failed." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={onSubmit} className="card p-5 sm:p-6">
+      <div>
+        <label className="label" htmlFor="topic">What should these pins be about?</label>
+        <textarea
+          id="topic" className="textarea" required rows={3}
+          placeholder="e.g. cozy fall decor ideas for small apartments on a budget"
+          value={topic} onChange={(e) => setTopic(e.target.value)}
+        />
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {EXAMPLES.map((ex) => (
+            <button
+              key={ex.topic} type="button" className="chip hover:border-rose-300"
+              onClick={() => { setTopic(ex.topic); setNiche(ex.niche); }}
+            >
+              <Sparkles size={12} /> {ex.topic}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="mt-5 grid gap-4 sm:grid-cols-2">
+        <div>
+          <label className="label" htmlFor="niche">Niche</label>
+          <select id="niche" className="select" value={niche} onChange={(e) => setNiche(e.target.value)}>
+            {NICHES.map((n) => <option key={n.value} value={n.value}>{n.label}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="label" htmlFor="board">Target board</label>
+          <select id="board" className="select" value={boardId} onChange={(e) => setBoardId(e.target.value)}>
+            {boards.length === 0 && <option value="">No boards — sync boards in Settings</option>}
+            {boards.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="label" htmlFor="audience">Audience (optional)</label>
+          <input id="audience" className="input" placeholder="e.g. renters in their 20s" value={audience} onChange={(e) => setAudience(e.target.value)} />
+        </div>
+        <div>
+          <label className="label" htmlFor="tone">Tone</label>
+          <select id="tone" className="select" value={tone} onChange={(e) => setTone(e.target.value)}>
+            <option>friendly and practical</option>
+            <option>expert and authoritative</option>
+            <option>playful and energetic</option>
+            <option>calm and minimal</option>
+            <option>bold and direct</option>
+          </select>
+        </div>
+        <div>
+          <label className="label" htmlFor="link">Destination link (optional)</label>
+          <input id="link" className="input" placeholder="https://yourblog.example/post" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} />
+        </div>
+        <div>
+          <label className="label" htmlFor="keywords">Seed keywords (comma separated)</label>
+          <input id="keywords" className="input" placeholder="cozy, autumn, small space" value={keywords} onChange={(e) => setKeywords(e.target.value)} />
+        </div>
+      </div>
+
+      <div className="mt-5">
+        <label className="label" htmlFor="imagedesc">Image direction</label>
+        <input id="imagedesc" className="input" value={imageStyle} onChange={(e) => setImageStyle(e.target.value)} />
+        <p className="hint">
+          {aiProvider === "mock"
+            ? "Mock AI renders a real 1000×1500 pin visual locally and writes copy from templates. Set AI_PROVIDER=openai with an API key for model-generated images and copy."
+            : "OpenAI provider: copy + images are generated via the API (with mock fallback on errors)."}
+        </p>
+      </div>
+
+      <div className="mt-6 flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-1.5">
+          <span className="label" style={{ marginBottom: 0 }}>Pins</span>
+          {[1, 3, 5, 10].map((n) => (
+            <button
+              key={n} type="button" onClick={() => setCount(n)}
+              className={`btn btn-xs ${count === n ? "btn-primary" : "btn-ghost"}`}
+            >{n}</button>
+          ))}
+        </div>
+        <button type="submit" disabled={busy || !topic.trim()} className="btn btn-primary ml-auto">
+          {busy ? <Loader2 size={16} className="animate-spin" /> : <Wand2 size={16} />}
+          {busy ? "Generating…" : `Generate ${count} pin${count > 1 ? "s" : ""}`}
+        </button>
+      </div>
+
+      {msg && (
+        <p className={`flash mt-4 ${msg.ok ? "flash-ok" : "flash-err"}`} role="status">{msg.text}</p>
+      )}
+      <p className="hint mt-3">
+        Generated pins land in the <b>review queue</b>. Nothing is published until you approve it — by design.
+      </p>
+    </form>
+  );
+}

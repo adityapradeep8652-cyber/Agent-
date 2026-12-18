@@ -1,0 +1,208 @@
+export type PinStatus =
+  | "draft"
+  | "pending_review"
+  | "approved"
+  | "rejected"
+  | "scheduled"
+  | "publishing"
+  | "published"
+  | "failed";
+
+export type PinterestMode = "mock" | "sandbox" | "live";
+export type ConnectionStatus = "connected" | "expired" | "revoked" | "error";
+export type BoardPrivacy = "PUBLIC" | "PRIVATE" | "SECRET";
+export type RuleFrequency = "daily" | "every_3_days" | "weekly";
+
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  createdAt: string;
+}
+
+export interface PinterestConnection {
+  id: string;
+  userId: string;
+  mode: PinterestMode;
+  pinterestUserId: string;
+  username: string;
+  displayName: string;
+  profileImageUrl: string | null;
+  scopes: string[];
+  /** AES-256-GCM encrypted (see lib/crypto.ts). Never sent to the client. */
+  accessTokenEnc: string;
+  refreshTokenEnc: string;
+  accessExpiresAt: string;
+  refreshExpiresAt: string;
+  status: ConnectionStatus;
+  lastRefreshedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Board {
+  id: string;
+  connectionId: string;
+  pinterestBoardId: string;
+  name: string;
+  description: string;
+  privacy: BoardPrivacy;
+  pinCount: number | null;
+  lastSyncedAt: string;
+}
+
+export interface ImageAsset {
+  id: string;
+  userId: string;
+  kind: "ai_generated" | "upload" | "mock_generated";
+  provider: string;
+  model: string | null;
+  prompt: string | null;
+  /** Path under public/ (e.g. /generated/abc.svg) or an absolute URL. */
+  url: string;
+  mime: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface PinMetrics {
+  impressions: number;
+  saves: number;
+  outboundClicks: number;
+}
+
+export interface Pin {
+  id: string;
+  userId: string;
+  connectionId: string | null;
+  boardId: string | null;
+  title: string;
+  description: string;
+  altText: string;
+  linkUrl: string | null;
+  keywords: string[];
+  imageAssetId: string | null;
+  imageUrl: string | null;
+  status: PinStatus;
+  /** Provenance of AI copy/image generation. */
+  ai: {
+    provider: string;
+    model: string | null;
+    prompt: string;
+    topic: string;
+    niche: string;
+    generatedAt: string;
+    warnings?: string[];
+  };
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  rejectionReason: string | null;
+  scheduledAt: string | null;
+  publishedAt: string | null;
+  pinterestPinId: string | null;
+  pinterestPinUrl: string | null;
+  publishAttempts: number;
+  nextRetryAt: string | null;
+  lastError: string | null;
+  metrics: PinMetrics;
+  /** Set when a human explicitly approved this exact version. */
+  approvedSnapshotHash: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublishAttempt {
+  id: string;
+  pinId: string;
+  connectionId: string | null;
+  mode: PinterestMode;
+  attemptedAt: string;
+  outcome: "started" | "success" | "failure";
+  httpStatus: number | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  retryable: boolean;
+  pinterestPinId: string | null;
+  /** Sanitized request snapshot (no tokens, ever). */
+  request: Record<string, unknown> | null;
+}
+
+export interface AnalyticsSnapshot {
+  id: string;
+  pinId: string | null;
+  connectionId: string | null;
+  capturedAt: string;
+  source: PinterestMode;
+  impressions: number;
+  saves: number;
+  outboundClicks: number;
+  raw: Record<string, unknown> | null;
+}
+
+export interface AuditLog {
+  id: string;
+  actor: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  metadata: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface AutomationRule {
+  id: string;
+  userId: string;
+  name: string;
+  topic: string;
+  niche: string;
+  boardId: string | null;
+  linkUrl: string | null;
+  keywords: string[];
+  countPerRun: number;
+  frequency: RuleFrequency;
+  runAtTime: string; // "HH:MM" local server time
+  enabled: boolean;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutomationSettings {
+  workerEnabled: boolean;
+  maxPublishAttempts: number;
+  backoffBaseSeconds: number;
+  /** Demo aid (mock mode only): fail the next publish attempt once, retryably. */
+  simulateFailureOnce: boolean;
+  lastTickAt: string | null;
+  lastTickSummary: string | null;
+}
+
+export interface Db {
+  version: number;
+  users: User[];
+  connections: PinterestConnection[];
+  boards: Board[];
+  imageAssets: ImageAsset[];
+  pins: Pin[];
+  publishAttempts: PublishAttempt[];
+  analyticsSnapshots: AnalyticsSnapshot[];
+  auditLogs: AuditLog[];
+  automationRules: AutomationRule[];
+  settings: AutomationSettings;
+}
+
+export interface GenerateBrief {
+  topic: string;
+  niche: string;
+  audience?: string;
+  tone?: string;
+  linkUrl?: string | null;
+  keywords: string[];
+  boardId?: string | null;
+  connectionId?: string | null;
+  count: number;
+  imageStyle?: string;
+}
