@@ -94,6 +94,10 @@ export function ownerId(): string {
   return OWNER_ID;
 }
 
+export function defaultPinterestAppConfig(): Db["pinterestAppConfig"] {
+  return { mode: "", appId: "", appSecretEnc: "", redirectUri: "", scopes: ["user_accounts:read", "boards:read", "boards:write", "pins:read", "pins:write"] };
+}
+
 export function defaultAmazonSettings(): Db["amazon"] {
   return {
     enabled: false,
@@ -144,6 +148,8 @@ function migrateDb(db: Db): boolean {
   if (!db.amazon) { db.amazon = defaultAmazonSettings(); changed = true; }
   if (!Array.isArray(db.affiliateProducts)) { db.affiliateProducts = sampleAffiliateProducts(); changed = true; }
   if (!Array.isArray(db.amazonReportImports)) { db.amazonReportImports = []; changed = true; }
+  if (!db.pinterestAppConfig) { db.pinterestAppConfig = defaultPinterestAppConfig(); changed = true; }
+  if (!db.pinterestAppConfig.scopes?.length) { db.pinterestAppConfig.scopes = ["user_accounts:read", "boards:read", "boards:write", "pins:read", "pins:write"]; changed = true; }
   if (db.settings && !db.settings.timezone) { db.settings.timezone = "Asia/Kolkata"; changed = true; }
   else if ((db.version ?? 1) < 2 && db.affiliateProducts.length === 0) { db.affiliateProducts = sampleAffiliateProducts(); changed = true; }
   if ((db.version ?? 1) < 2) { db.version = 2; changed = true; }
@@ -173,6 +179,8 @@ function migrateDb(db: Db): boolean {
     }
     db.version = 3; changed = true;
   }
+  // v4: in-app Pinterest API credentials (must run AFTER v2/v3 migrations above)
+  if ((db.version ?? 1) < 4) { db.version = 4; changed = true; }
   return changed;
 }
 
@@ -455,7 +463,8 @@ function seedDb(): Db {
   nextRun.setHours(9, 0, 0, 0);
 
   return {
-    version: 3,
+    version: 4,
+    pinterestAppConfig: defaultPinterestAppConfig(),
     amazon: defaultAmazonSettings(),
     affiliateProducts: sampleAffiliateProducts(),
     users: [{ id: OWNER_ID, email: ACTOR, name: "PinPilot Owner", createdAt: iso(-30 * DAY) }],

@@ -10,6 +10,7 @@ import {
   Inbox,
   LayoutDashboard,
   LayoutGrid,
+  PlugZap,
   Settings,
   Sparkles,
   Workflow,
@@ -17,6 +18,7 @@ import {
 
 const ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/pinterest", label: "Pinterest API", icon: PlugZap },
   { href: "/generate", label: "Generate pins", icon: Sparkles },
   { href: "/pins", label: "Review queue", icon: Inbox, badge: "pending" as const },
   { href: "/schedule", label: "Schedule", icon: CalendarClock, badge: "scheduled" as const },

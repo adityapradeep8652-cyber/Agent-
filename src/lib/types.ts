@@ -229,7 +229,18 @@ export interface AffiliateProduct {
   updatedAt: string;
 }
 
+export interface PinterestAppConfig {
+  /** "" = fall back to PINTEREST_MODE env (or mock). UI-saved config overrides env. */
+  mode: PinterestMode | "";
+  appId: string;
+  /** AES-256-GCM encrypted App Secret (see lib/crypto.ts). Never sent to the client. */
+  appSecretEnc: string;
+  redirectUri: string;
+  scopes: string[];
+}
+
 export interface Db {
+  pinterestAppConfig: PinterestAppConfig;
   version: number;
   amazon: AmazonSettings;
   affiliateProducts: AffiliateProduct[];

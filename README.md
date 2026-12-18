@@ -53,6 +53,8 @@ See [`.env.example`](.env.example) for the full list. The important switches:
 |---|---|---|
 | `PINTEREST_MODE` | `mock` | `mock` (local simulation) · `sandbox` (`api-sandbox.pinterest.com`) · `live` (`api.pinterest.com`) |
 | `PINTEREST_APP_ID` / `PINTEREST_APP_SECRET` | — | Developer app credentials (sandbox/live only) |
+
+> **Easier:** open **Pinterest API** in the sidebar — enter App ID/Secret/Redirect URI there (secret encrypted at rest, overrides env), connect with OAuth, sync your real boards, and publish. Env vars remain a fallback for hosted deployments.
 | `PINTEREST_REDIRECT_URI` | `http://localhost:3000/api/pinterest/callback` | Must exactly match the URI registered in your Pinterest app |
 | `APP_BASE_URL` | `http://localhost:3000` | Public base URL Pinterest can fetch pin images from |
 | `AI_PROVIDER` | `mock` | `mock` (local) · `openai` (needs `OPENAI_API_KEY`) |

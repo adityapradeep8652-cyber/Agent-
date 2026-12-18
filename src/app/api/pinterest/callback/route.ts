@@ -4,9 +4,9 @@ import {
   connectionFromToken,
   exchangeCode,
   fetchUserAccount,
+  getClientConfig,
   getPinterestStatus,
   listBoards,
-  pinterestMode,
 } from "@/lib/pinterest";
 import { encryptSecret } from "@/lib/crypto";
 import { audit, getDb, ownerId, saveDb } from "@/lib/store";
@@ -23,7 +23,7 @@ export async function GET(req: Request) {
   const base = process.env.APP_BASE_URL || new URL(req.url).origin;
   const url = new URL(req.url);
   const fail = (msg: string) =>
-    NextResponse.redirect(new URL(`/settings?error=${encodeURIComponent(msg)}`, base));
+    NextResponse.redirect(new URL(`/pinterest?error=${encodeURIComponent(msg)}`, base));
 
   const providerError = url.searchParams.get("error");
   if (providerError) return fail(`Pinterest authorization failed: ${providerError}`);
@@ -38,14 +38,15 @@ export async function GET(req: Request) {
     return fail("OAuth state mismatch — please start the connection again.");
   }
 
-  const mode = pinterestMode();
-  if (mode === "mock") return fail("PINTEREST_MODE is mock. Set sandbox or live to use real OAuth.");
-  const status = getPinterestStatus();
+  const db = getDb();
+  const cfg = getClientConfig(db.pinterestAppConfig);
+  const mode = cfg.mode;
+  if (mode === "mock") return fail("Demo mode is on. Choose Sandbox or Live in the Pinterest API section first.");
+  const status = getPinterestStatus(db.pinterestAppConfig);
   if (!status.ready) return fail(`Missing Pinterest configuration: ${status.missing.join(", ")}`);
 
   try {
-    const tok = await exchangeCode(mode, code);
-    const db = getDb();
+    const tok = await exchangeCode(mode, code, cfg);
     // Temporary connection view so fetchUserAccount can call /user_account.
     const probe = connectionFromToken(mode, tok, { id: "probe", username: "probe" }, ownerId());
     probe.accessTokenEnc = encryptSecret(tok.access_token);
@@ -75,7 +76,7 @@ export async function GET(req: Request) {
       // Connection still succeeds; boards can be synced from the Boards page.
     }
     saveDb(db);
-    return NextResponse.redirect(new URL("/boards?connected=1", base));
+    return NextResponse.redirect(new URL("/pinterest?connected=1", base));
   } catch (e) {
     return fail(e instanceof Error ? e.message.slice(0, 300) : "OAuth exchange failed.");
   }

@@ -1,23 +1,26 @@
 import { randomUUID } from "crypto";
 import { NextResponse } from "next/server";
-import { buildAuthorizationUrl, getPinterestStatus, pinterestMode } from "@/lib/pinterest";
+import { buildAuthorizationUrl, getClientConfig, getPinterestStatus } from "@/lib/pinterest";
+import { getDb } from "@/lib/store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /** Starts the Pinterest OAuth 2.0 Authorization Code flow (sandbox/live modes). */
 export async function GET() {
-  const status = getPinterestStatus();
-  if (pinterestMode() === "mock") {
-    return NextResponse.redirect(new URL("/settings?error=Mock mode: use 'Connect demo account' instead. Set PINTEREST_MODE=sandbox|live for real OAuth.", absoluteBase()));
+  const db = getDb();
+  const cfg = getClientConfig(db.pinterestAppConfig);
+  const status = getPinterestStatus(db.pinterestAppConfig);
+  if (cfg.mode === "mock") {
+    return NextResponse.redirect(new URL("/pinterest?error=" + encodeURIComponent("Demo mode is on. In the Pinterest API section choose Sandbox or Live, save your App ID + App Secret, then connect."), absoluteBase()));
   }
   if (!status.ready) {
     return NextResponse.redirect(
-      new URL(`/settings?error=Missing Pinterest configuration: ${status.missing.join(", ")}`, absoluteBase())
+      new URL(`/pinterest?error=${encodeURIComponent(`Missing Pinterest configuration: ${status.missing.join(", ")} — fill the Pinterest API form below.`)}`, absoluteBase())
     );
   }
   const state = randomUUID();
-  const res = NextResponse.redirect(new URL(buildAuthorizationUrl(state)));
+  const res = NextResponse.redirect(new URL(buildAuthorizationUrl(state, cfg)));
   res.cookies.set("pinpilot_oauth_state", state, {
     httpOnly: true,
     sameSite: "lax",

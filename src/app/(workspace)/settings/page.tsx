@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
   const db = getDb();
   const params = await searchParams;
-  const pinStatus = getPinterestStatus();
+  const pinStatus = getPinterestStatus(db.pinterestAppConfig);
   const aiStatus = getAiStatus();
   const conn = db.connections[0] || null;
   const lastBoardSync = db.boards.reduce((max, b) => (b.lastSyncedAt > max ? b.lastSyncedAt : max), "");

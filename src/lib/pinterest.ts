@@ -37,32 +37,65 @@ export function apiBase(mode: PinterestMode): string {
   return mode === "sandbox" ? "https://api-sandbox.pinterest.com/v5" : "https://api.pinterest.com/v5";
 }
 
-export function requestedScopes(): string[] {
+export interface PinterestClientConfig {
+  mode: PinterestMode;
+  appId: string;
+  appSecret: string;
+  redirectUri: string;
+  scopes: string[];
+}
+
+const DEFAULT_REDIRECT = "http://localhost:3000/api/pinterest/callback";
+
+/**
+ * Effective Pinterest configuration: values saved in the app (Pinterest API
+ * page, secret encrypted at rest) override environment variables, which
+ * remain a valid server-side fallback for hosted deployments.
+ */
+export function getClientConfig(stored?: Db["pinterestAppConfig"] | null): PinterestClientConfig {
+  const mode: PinterestMode =
+    stored?.mode === "sandbox" || stored?.mode === "live" || stored?.mode === "mock"
+      ? stored.mode
+      : pinterestMode();
+  let secret = process.env.PINTEREST_APP_SECRET || "";
+  if (stored?.appSecretEnc) {
+    try { secret = decryptSecret(stored.appSecretEnc); } catch { /* keep env secret */ }
+  }
   const fromEnv = (process.env.PINTEREST_SCOPES || "")
     .split(/[\s,]+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  return fromEnv.length ? fromEnv : REQUIRED_SCOPES;
-}
-
-export function getPinterestStatus() {
-  const mode = pinterestMode();
-  const missing: string[] = [];
-  if (mode !== "mock") {
-    if (!process.env.PINTEREST_APP_ID) missing.push("PINTEREST_APP_ID");
-    if (!process.env.PINTEREST_APP_SECRET) missing.push("PINTEREST_APP_SECRET");
-    if (!process.env.PINTEREST_REDIRECT_URI) missing.push("PINTEREST_REDIRECT_URI");
-  }
   return {
     mode,
+    appId: stored?.appId?.trim() || process.env.PINTEREST_APP_ID || "",
+    appSecret: secret,
+    redirectUri: stored?.redirectUri?.trim() || process.env.PINTEREST_REDIRECT_URI || DEFAULT_REDIRECT,
+    scopes: stored?.scopes?.length ? [...stored.scopes] : fromEnv.length ? fromEnv : [...REQUIRED_SCOPES],
+  };
+}
+
+export function requestedScopes(stored?: Db["pinterestAppConfig"] | null): string[] {
+  return getClientConfig(stored).scopes;
+}
+
+export function getPinterestStatus(stored?: Db["pinterestAppConfig"] | null) {
+  const cfg = getClientConfig(stored);
+  const missing: string[] = [];
+  if (cfg.mode !== "mock") {
+    if (!cfg.appId) missing.push("PINTEREST_APP_ID");
+    if (!cfg.appSecret) missing.push("PINTEREST_APP_SECRET");
+    if (!cfg.redirectUri) missing.push("PINTEREST_REDIRECT_URI");
+  }
+  return {
+    mode: cfg.mode,
     ready: missing.length === 0,
     missing,
-    scopes: requestedScopes(),
-    hasAppId: Boolean(process.env.PINTEREST_APP_ID),
-    hasSecret: Boolean(process.env.PINTEREST_APP_SECRET),
-    hasRedirectUri: Boolean(process.env.PINTEREST_REDIRECT_URI),
+    scopes: cfg.scopes,
+    hasAppId: Boolean(cfg.appId),
+    hasSecret: Boolean(cfg.appSecret),
+    hasRedirectUri: Boolean(cfg.redirectUri),
     hasBaseUrl: Boolean(process.env.APP_BASE_URL),
-    redirectUri: process.env.PINTEREST_REDIRECT_URI || "http://localhost:3000/api/pinterest/callback",
+    redirectUri: cfg.redirectUri,
   };
 }
 
@@ -78,12 +111,12 @@ export class PinterestError extends Error {
   }
 }
 
-export function buildAuthorizationUrl(state: string): string {
+export function buildAuthorizationUrl(state: string, cfg: PinterestClientConfig = getClientConfig()): string {
   const params = new URLSearchParams({
-    client_id: process.env.PINTEREST_APP_ID || "",
-    redirect_uri: process.env.PINTEREST_REDIRECT_URI || "http://localhost:3000/api/pinterest/callback",
+    client_id: cfg.appId || "",
+    redirect_uri: cfg.redirectUri || DEFAULT_REDIRECT,
     response_type: "code",
-    scope: requestedScopes().join(","),
+    scope: cfg.scopes.join(","),
     state,
   });
   return `https://www.pinterest.com/oauth/?${params.toString()}`;
@@ -96,11 +129,11 @@ interface TokenResponse {
   scope?: string;
 }
 
-async function tokenRequest(mode: PinterestMode, body: URLSearchParams): Promise<TokenResponse> {
+async function tokenRequest(mode: PinterestMode, body: URLSearchParams, cfg: PinterestClientConfig = getClientConfig()): Promise<TokenResponse> {
   const res = await fetch(`${apiBase(mode)}/oauth/token`, {
     method: "POST",
     headers: {
-      Authorization: `Basic ${Buffer.from(`${process.env.PINTEREST_APP_ID}:${process.env.PINTEREST_APP_SECRET}`).toString("base64")}`,
+      Authorization: `Basic ${Buffer.from(`${cfg.appId}:${cfg.appSecret}`).toString("base64")}`,
       "Content-Type": "application/x-www-form-urlencoded",
     },
     body,
@@ -118,18 +151,18 @@ async function tokenRequest(mode: PinterestMode, body: URLSearchParams): Promise
   return json as unknown as TokenResponse;
 }
 
-export async function exchangeCode(mode: PinterestMode, code: string): Promise<TokenResponse> {
+export async function exchangeCode(mode: PinterestMode, code: string, cfg: PinterestClientConfig = getClientConfig()): Promise<TokenResponse> {
   const body = new URLSearchParams({
     grant_type: "authorization_code",
     code,
-    redirect_uri: process.env.PINTEREST_REDIRECT_URI || "http://localhost:3000/api/pinterest/callback",
+    redirect_uri: cfg.redirectUri || DEFAULT_REDIRECT,
   });
-  return tokenRequest(mode, body);
+  return tokenRequest(mode, body, cfg);
 }
 
-export async function refreshTokens(mode: PinterestMode, refreshToken: string): Promise<TokenResponse> {
+export async function refreshTokens(mode: PinterestMode, refreshToken: string, cfg: PinterestClientConfig = getClientConfig()): Promise<TokenResponse> {
   const body = new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken });
-  return tokenRequest(mode, body);
+  return tokenRequest(mode, body, cfg);
 }
 
 function applyTokenResponse(conn: PinterestConnection, tok: TokenResponse): void {
@@ -150,7 +183,7 @@ export async function ensureFreshToken(db: Db, conn: PinterestConnection, within
   if (conn.mode === "mock") return decryptSecret(conn.accessTokenEnc);
   const expiresInMs = new Date(conn.accessExpiresAt).getTime() - Date.now();
   if (expiresInMs > withinDays * 24 * 3600 * 1000) return decryptSecret(conn.accessTokenEnc);
-  const tok = await refreshTokens(conn.mode, decryptSecret(conn.refreshTokenEnc));
+  const tok = await refreshTokens(conn.mode, decryptSecret(conn.refreshTokenEnc), getClientConfig(db.pinterestAppConfig));
   applyTokenResponse(conn, tok);
   audit(db, "pinterest.token_refreshed", "connection", conn.id, { mode: conn.mode });
   return decryptSecret(conn.accessTokenEnc);
@@ -403,7 +436,7 @@ export function connectionFromToken(
     username: String(account.username || "unknown"),
     displayName: String(account.business_name || account.username || "Pinterest account"),
     profileImageUrl: typeof account.profile_image === "string" ? account.profile_image : null,
-    scopes: tok.scope ? tok.scope.split(/[\s,]+/).filter(Boolean) : requestedScopes(),
+    scopes: tok.scope ? tok.scope.split(/[\s,]+/).filter(Boolean) : [...REQUIRED_SCOPES],
     accessTokenEnc: encryptSecret(tok.access_token),
     refreshTokenEnc: encryptSecret(tok.refresh_token || ""),
     accessExpiresAt: new Date(now.getTime() + (tok.expires_in || 2592000) * 1000).toISOString(),

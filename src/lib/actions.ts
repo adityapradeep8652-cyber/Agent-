@@ -17,7 +17,15 @@ import {
 import { parseAmazonReport } from "./amazonReport";
 import { createPinsFromBrief, regenerateCopyForPin, regenerateImageForPin } from "./ai";
 import { invalidateApproval, nextRunForRule, runAutomationTick } from "./automation";
-import { createBoard as pinterestCreateBoard, listBoards, pinterestMode } from "./pinterest";
+import { encryptSecret } from "./crypto";
+import {
+  REQUIRED_SCOPES,
+  createBoard as pinterestCreateBoard,
+  fetchUserAccount,
+  getPinterestStatus,
+  listBoards,
+  pinterestMode,
+} from "./pinterest";
 import { audit, generatedDir, getDb, ownerId, resetDemoData, saveDb, snapshotHash } from "./store";
 import type { AutomationRule, BoardPrivacy, GenerateBrief, PinDestination, PinFormatId, RuleFrequency } from "./types";
 
@@ -305,7 +313,7 @@ export async function connectMockAction(): Promise<ActionResult> {
     existing.status = "connected";
     existing.updatedAt = new Date().toISOString();
     saveDb(db);
-    refresh("/settings", "/boards");
+    refresh("/settings", "/boards", "/pinterest");
     return { ok: true, message: "Mock Pinterest account reconnected." };
   }
   return { ok: false, message: "No mock connection found — reset demo data in Settings." };
@@ -319,7 +327,7 @@ export async function disconnectAction(connectionId: string): Promise<ActionResu
   conn.updatedAt = new Date().toISOString();
   audit(db, "pinterest.disconnected", "connection", conn.id, { mode: conn.mode });
   saveDb(db);
-  refresh("/settings", "/");
+  refresh("/settings", "/", "/pinterest");
   return { ok: true, message: "Disconnected locally. Scheduled pins on this account will fail safely until you reconnect." };
 }
 
@@ -367,7 +375,7 @@ export async function createBoardAction(
     db.boards.unshift({ id: `board-${randomUUID().slice(0, 10)}`, connectionId: conn.id, ...created });
     audit(db, "pinterest.board_created", "board", created.pinterestBoardId, { name: created.name });
     saveDb(db);
-    refresh("/boards");
+    refresh("/boards", "/pinterest");
     return { ok: true, message: `Board "${created.name}" created (${conn.mode}).` };
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : "Could not create board." };
@@ -676,5 +684,120 @@ export async function importAmazonReportAction(fileName: string, csvText: string
   return {
     ok: true,
     message: `Imported ${parsed.totals.rows} row(s): ${parsed.totals.orders} order(s), ${parsed.currencySymbol || ""}${parsed.totals.earnings} earnings (per your Amazon report — not a live API sync).`,
+  };
+}
+
+// ── Pinterest API setup (saved in-app, secret encrypted at rest) ────────────
+
+export async function savePinterestAppConfigAction(input: {
+  mode: "mock" | "sandbox" | "live" | "";
+  appId: string;
+  appSecret: string;
+  redirectUri: string;
+}): Promise<ActionResult> {
+  const db = getDb();
+  if (!["", "mock", "sandbox", "live"].includes(input.mode)) {
+    return { ok: false, message: "Choose Demo, Sandbox or Live mode." };
+  }
+  const redirectUri = input.redirectUri.trim();
+  if (redirectUri) {
+    try {
+      const u = new URL(redirectUri);
+      if (!["http:", "https:"].includes(u.protocol)) throw new Error("protocol");
+    } catch {
+      return { ok: false, message: "Redirect URI must be a valid http(s) URL exactly as registered in your Pinterest app." };
+    }
+  }
+  const prev = db.pinterestAppConfig;
+  db.pinterestAppConfig = {
+    mode: input.mode,
+    appId: input.appId.trim(),
+    // Blank secret field = keep the previously saved secret (never echoed back).
+    appSecretEnc: input.appSecret.trim() ? encryptSecret(input.appSecret.trim()) : prev?.appSecretEnc || "",
+    redirectUri,
+    scopes: prev?.scopes?.length ? prev.scopes : [...REQUIRED_SCOPES],
+  };
+  audit(db, "pinterest.app_config_saved", "system", "pinterest_app", {
+    mode: db.pinterestAppConfig.mode || "(env default)",
+    appIdPresent: Boolean(db.pinterestAppConfig.appId),
+    secretPresent: Boolean(db.pinterestAppConfig.appSecretEnc),
+  });
+  saveDb(db);
+  const status = getPinterestStatus(db.pinterestAppConfig);
+  refresh("/pinterest", "/settings", "/");
+  if (status.mode === "mock") {
+    return { ok: true, message: "Saved. Demo mode is on — boards/pins are simulated samples until you switch to Sandbox or Live and connect your account below." };
+  }
+  return status.ready
+    ? { ok: true, message: `Saved (${status.mode}). Now click “Connect with Pinterest”, approve on Pinterest, and your real account + boards will sync here.` }
+    : { ok: true, message: `Saved (${status.mode}), but still missing: ${status.missing.join(", ")}. Fill those in, save again, then connect.` };
+}
+
+export async function testPinterestConnectionAction(connectionId?: string): Promise<ActionResult> {
+  const db = getDb();
+  const conn =
+    db.connections.find((c) => c.id === connectionId) ||
+    db.connections.find((c) => c.status === "connected") ||
+    db.connections[0];
+  if (!conn) {
+    return {
+      ok: false,
+      message: "No Pinterest connection yet. Save your App ID + App Secret above, click “Connect with Pinterest”, and approve access on Pinterest — then Test connection will show your real account.",
+    };
+  }
+  try {
+    const account = await fetchUserAccount(db, conn);
+    const remote = await listBoards(db, conn);
+    for (const rb of remote) {
+      const existing = db.boards.find((b) => b.connectionId === conn.id && b.pinterestBoardId === rb.pinterestBoardId);
+      if (existing) Object.assign(existing, rb);
+      else db.boards.push({ id: `board-${randomUUID().slice(0, 10)}`, connectionId: conn.id, ...rb });
+    }
+    conn.lastRefreshedAt = conn.lastRefreshedAt || new Date().toISOString();
+    audit(db, "pinterest.connection_tested", "connection", conn.id, {
+      username: conn.username, boards: remote.length, accountType: String(account.account_type || ""),
+    });
+    saveDb(db);
+    refresh("/pinterest", "/boards", "/settings");
+    const names = remote.slice(0, 3).map((b) => b.name).join(", ");
+    return {
+      ok: true,
+      message: `Connected ✓ @${conn.username} (${conn.mode}) — ${remote.length} board(s) synced${names ? `: ${names}${remote.length > 3 ? "…" : ""}` : ""}. Token healthy until ${new Date(conn.accessExpiresAt).toLocaleString()}. You're ready to publish.`,
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      message: `${e instanceof Error ? e.message : "Connection test failed."} Check: App ID/Secret pair from the same app, Redirect URI registered exactly, Trial/Standard access for this mode, and that you approved all requested scopes.`,
+    };
+  }
+}
+
+/** Creates a ready-to-review first pin draft so publishing has a one-click start. */
+export async function createFirstPinAction(): Promise<ActionResult> {
+  const db = getDb();
+  const conn = db.connections.find((c) => c.status === "connected") || db.connections[0];
+  const board = db.boards.find((b) => b.connectionId === conn?.id) || db.boards[0];
+  const created = await createPinsFromBrief(
+    db,
+    {
+      topic: "My first PinPilot pin for my Pinterest board",
+      niche: "generic",
+      keywords: ["my first pin", "pinterest"],
+      boardId: board?.id ?? null,
+      count: 1,
+    },
+    actor(db)
+  );
+  const pin = created[0];
+  if (!pin) return { ok: false, message: "Could not create the starter pin." };
+  pin.status = "draft";
+  pin.updatedAt = new Date().toISOString();
+  audit(db, "pin.first_pin_created", "pin", pin.id, { board: board?.name || null, connection: conn?.username || null });
+  saveDb(db);
+  refresh("/pinterest", "/pins", "/generate");
+  return {
+    ok: true,
+    message: "Starter pin saved as a draft. Open it, check the title/description/board, then Approve → Publish now.",
+    id: pin.id,
   };
 }

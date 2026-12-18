@@ -42,7 +42,13 @@ export default function DashboardPage() {
         <div>
           <h1 className="text-3xl font-extrabold tracking-tight">Good to see you</h1>
           <p className="mt-1 text-sm text-stone-500">
-            {conn ? <>Connected to <b>@{conn.username}</b> ({conn.mode}) · </> : "No Pinterest account connected · "}
+            {conn && conn.mode !== "mock" ? (
+              <>Connected to your Pinterest account <b>@{conn.username}</b> ({conn.mode}) · </>
+            ) : conn ? (
+              <>Demo account <b>@{conn.username}</b> (sample data, not connected to Pinterest) — <Link href="/pinterest" className="font-bold text-rose-600 hover:underline">connect your real Pinterest account</Link> · </>
+            ) : (
+              <>No Pinterest account connected — <Link href="/pinterest" className="font-bold text-rose-600 hover:underline">connect yours</Link> · </>
+            )}
             Worker {db.settings.workerEnabled ? <span className="font-bold text-emerald-700">running</span> : <span className="font-bold text-stone-500">paused</span>} · last tick {timeAgo(db.settings.lastTickAt)}
           </p>
         </div>
