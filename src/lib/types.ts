@@ -108,6 +108,9 @@ export interface Pin {
   reviewedAt: string | null;
   rejectionReason: string | null;
   scheduledAt: string | null;
+  /** Ready-to-Post Studio: set when the owner manually posts this pin on Pinterest. */
+  manualPublishedAt?: string | null;
+  manualPinUrl?: string | null;
   publishedAt: string | null;
   pinterestPinId: string | null;
   pinterestPinUrl: string | null;

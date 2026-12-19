@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   BarChart3,
+  ClipboardList,
   CalendarClock,
   PiggyBank,
   History,
@@ -21,6 +22,7 @@ const ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/pinterest", label: "Pinterest API", icon: PlugZap },
   { href: "/generate", label: "Generate pins", icon: Sparkles },
+  { href: "/studio", label: "Ready to Post", icon: ClipboardList },
   { href: "/pins", label: "Review queue", icon: Inbox, badge: "pending" as const },
   { href: "/schedule", label: "Schedule", icon: CalendarClock, badge: "scheduled" as const },
   { href: "/boards", label: "Boards", icon: LayoutGrid },

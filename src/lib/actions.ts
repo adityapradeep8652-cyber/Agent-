@@ -17,6 +17,7 @@ import {
 import { parseAmazonReport } from "./amazonReport";
 import { createPinsFromBrief, regenerateCopyForPin, regenerateImageForPin } from "./ai";
 import { invalidateApproval, nextRunForRule, runAutomationTick } from "./automation";
+import { getCategory, getDepartment } from "./categories";
 import { encryptSecret } from "./crypto";
 import {
   REQUIRED_SCOPES,
@@ -800,4 +801,92 @@ export async function createFirstPinAction(): Promise<ActionResult> {
     message: "Starter pin saved as a draft. Open it, check the title/description/board, then Approve → Publish now.",
     id: pin.id,
   };
+}
+
+// ── Ready-to-Post Studio ─────────────────────────────────────────────────────
+
+/**
+ * Creates a complete post package (image + copy + tagged affiliate link +
+ * suggested board) for a saved product, reusing the normal generator so
+ * the pin then flows through the same review/library pipeline. Manual
+ * publishing only: this never posts to Pinterest by itself.
+ */
+export async function generateStudioPinAction(productId: string): Promise<ActionResult> {
+  const db = getDb();
+  const product = db.affiliateProducts.find((p) => p.id === productId);
+  if (!product) return { ok: false, message: "Product not found. Add it in Research first." };
+  const category = getCategory(product.categoryId);
+  const dept = category ? getDepartment(category.departmentId) : null;
+  const board =
+    (category && db.boards.find((b) => b.name.toLowerCase() === category.suggestedBoard.toLowerCase())) ||
+    db.boards[0];
+  const keywords = category?.keywords?.length
+    ? category.keywords.slice(0, 6)
+    : product.name.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2).slice(0, 6);
+  const created = await createPinsFromBrief(
+    db,
+    {
+      topic: product.name,
+      niche: dept?.niche || "shopping",
+      keywords,
+      boardId: board?.id ?? null,
+      count: 1,
+      categoryId: product.categoryId || null,
+      format: "product_recommendation",
+      destinationType: "amazon_direct",
+      affiliateProductId: product.id,
+      applyAmazonTag: true,
+    },
+    actor(db),
+  );
+  const pin = created[0];
+  if (!pin) return { ok: false, message: "Could not generate the post package. Try again." };
+  audit(db, "studio.pin_generated", "pin", pin.id, {
+    product: product.id,
+    asin: product.asin,
+    board: board?.name || null,
+    demo: product.id.startsWith("prod-seed-"),
+  });
+  saveDb(db);
+  refresh("/studio", "/pins");
+  return { ok: true, message: "Post package ready ✓ Check it, copy it, post it manually.", id: pin.id };
+}
+
+/** Owner marks a studio post as published after uploading it to Pinterest manually. */
+export async function markPinPublishedManuallyAction(
+  pinId: string,
+  pinterestUrl: string,
+): Promise<ActionResult> {
+  const db = getDb();
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin) return { ok: false, message: "Pin not found." };
+  const url = (pinterestUrl || "").trim();
+  if (url) {
+    try {
+      const u = new URL(url);
+      if (!["http:", "https:"].includes(u.protocol)) throw new Error("protocol");
+    } catch {
+      return { ok: false, message: "Paste a valid Pinterest pin URL (https://www.pinterest.com/pin/…) or leave the box empty." };
+    }
+  }
+  pin.manualPublishedAt = new Date().toISOString();
+  pin.manualPinUrl = url || null;
+  audit(db, "studio.pin_published_manually", "pin", pin.id, { url: url || null });
+  saveDb(db);
+  refresh("/studio", "/pins");
+  return { ok: true, message: "Marked as published manually ✓ Saved in your library history." };
+}
+
+/** Saves the image prompt shown in the studio; Regenerate image then uses it. */
+export async function setPinImagePromptAction(pinId: string, prompt: string): Promise<ActionResult> {
+  const db = getDb();
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin) return { ok: false, message: "Pin not found." };
+  if (pin.status === "published") return { ok: false, message: "Published pins are read-only." };
+  pin.ai.prompt = prompt.trim() || pin.ai.prompt;
+  pin.updatedAt = new Date().toISOString();
+  audit(db, "studio.image_prompt_saved", "pin", pin.id, {});
+  saveDb(db);
+  refresh("/studio", "/pins");
+  return { ok: true, message: "Image prompt saved. Tap “Regenerate image” to use it." };
 }
