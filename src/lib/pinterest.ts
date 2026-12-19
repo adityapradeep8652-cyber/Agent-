@@ -53,10 +53,6 @@ const DEFAULT_REDIRECT = "http://localhost:3000/api/pinterest/callback";
  * remain a valid server-side fallback for hosted deployments.
  */
 export function getClientConfig(stored?: Db["pinterestAppConfig"] | null): PinterestClientConfig {
-  const mode: PinterestMode =
-    stored?.mode === "sandbox" || stored?.mode === "live" || stored?.mode === "mock"
-      ? stored.mode
-      : pinterestMode();
   let secret = process.env.PINTEREST_APP_SECRET || "";
   if (stored?.appSecretEnc) {
     try { secret = decryptSecret(stored.appSecretEnc); } catch { /* keep env secret */ }
@@ -65,9 +61,23 @@ export function getClientConfig(stored?: Db["pinterestAppConfig"] | null): Pinte
     .split(/[\s,]+/)
     .map((s) => s.trim())
     .filter(Boolean);
+  const appId = stored?.appId?.trim() || process.env.PINTEREST_APP_ID || "";
+  const envMode = process.env.PINTEREST_MODE;
+  // Demo-off rule: once real developer credentials exist, Auto never falls
+  // back to mock — it uses Sandbox (safe real OAuth/API testing). Explicit
+  // Sandbox/Live choices (saved mode or env) are always honoured; explicit
+  // Mock stays mock only when the owner deliberately picks Demo.
+  const mode: PinterestMode =
+    stored?.mode === "sandbox" || stored?.mode === "live" || stored?.mode === "mock"
+      ? stored.mode
+      : envMode === "sandbox" || envMode === "live"
+        ? envMode
+        : appId
+          ? "sandbox"
+          : "mock";
   return {
     mode,
-    appId: stored?.appId?.trim() || process.env.PINTEREST_APP_ID || "",
+    appId,
     appSecret: secret,
     redirectUri: stored?.redirectUri?.trim() || process.env.PINTEREST_REDIRECT_URI || DEFAULT_REDIRECT,
     scopes: stored?.scopes?.length ? [...stored.scopes] : fromEnv.length ? fromEnv : [...REQUIRED_SCOPES],

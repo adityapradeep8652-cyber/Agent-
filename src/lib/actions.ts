@@ -879,8 +879,13 @@ type StudioProduct = ReturnType<typeof getDb>["affiliateProducts"][number];
 async function createStudioPinForProduct(db: ReturnType<typeof getDb>, product: StudioProduct) {
   const category = getCategory(product.categoryId);
   const dept = category ? getDepartment(category.departmentId) : null;
+  const namedBoards = category
+    ? db.boards.filter((b) => b.name.toLowerCase() === category.suggestedBoard.toLowerCase())
+    : [];
+  // Prefer the owner's REAL board over a same-named demo board.
   const board =
-    (category && db.boards.find((b) => b.name.toLowerCase() === category.suggestedBoard.toLowerCase())) ||
+    namedBoards.find((b) => db.connections.some((c) => c.id === b.connectionId && c.mode !== "mock")) ||
+    namedBoards[0] ||
     db.boards[0];
   const keywords = category?.keywords?.length
     ? category.keywords.slice(0, 6)
