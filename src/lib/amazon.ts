@@ -101,6 +101,16 @@ export function hasTag(url: string | null | undefined): boolean {
   }
 }
 
+/** Extracts the `tag=` value from an Amazon URL, if present. */
+export function extractTag(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).searchParams.get("tag");
+  } catch {
+    return null;
+  }
+}
+
 /** Validates a tracking ID / tag (e.g. `yourname-21` for amazon.in). */
 export function validateTrackingId(tag: string): string | null {
   const t = tag.trim();

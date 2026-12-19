@@ -291,13 +291,13 @@ export async function createPinsFromBrief(
         linkUrl = buildAffiliateUrl({
           marketplace: product.marketplace,
           asin: product.asin,
-          trackingId: db.amazon?.enabled ? db.amazon.trackingId : null,
+          trackingId: db.amazon?.trackingId || null,
           subId: `pinpilot-${product.slug.slice(0, 24)}-${i + 1}`,
         });
       } else if (product) {
         linkUrl = `/p/${product.slug}`;
       }
-    } else if (brief.applyAmazonTag && linkUrl && isAmazonUrl(linkUrl) && db.amazon?.enabled && db.amazon.trackingId) {
+    } else if (brief.applyAmazonTag && linkUrl && isAmazonUrl(linkUrl) && db.amazon?.trackingId) {
       linkUrl = applyTagToUrl(linkUrl, db.amazon.trackingId, `pinpilot-${brief.niche || "pin"}-${batchId}-${i + 1}`);
     }
     const isAmazonDest =

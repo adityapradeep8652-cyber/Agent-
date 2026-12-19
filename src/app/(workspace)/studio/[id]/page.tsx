@@ -22,7 +22,7 @@ export default async function ReadyToPostPage({
     ? db.affiliateProducts.find((p) => p.id === pin.affiliateProductId) || null
     : null;
   const board = pin.boardId ? db.boards.find((b) => b.id === pin.boardId) || null : null;
-  const trackingConfigured = Boolean(db.amazon.enabled && db.amazon.trackingId);
+  const trackingConfigured = Boolean(db.amazon.trackingId);
   const ai = getAiStatus();
   const providerLabel =
     ai.provider === "openai" && ai.hasApiKey
@@ -69,7 +69,7 @@ export default async function ReadyToPostPage({
             : null
         }
         boardName={board?.name || null}
-        trackingId={db.amazon.enabled && db.amazon.trackingId ? db.amazon.trackingId : null}
+        trackingId={db.amazon.trackingId || null}
         disclosureText={db.amazon.disclosureText || ""}
         providerLabel={providerLabel}
       />

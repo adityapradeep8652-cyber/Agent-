@@ -5,9 +5,11 @@ import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 import { revalidatePath } from "next/cache";
 import {
+  applyTagToUrl,
   buildAffiliateUrl,
   canonicalProductUrl,
   extractAsin,
+  extractTag,
   hasTag,
   isAmazonUrl,
   marketplaceOf,
@@ -118,6 +120,7 @@ export async function updatePinAction(
   pin.description = fields.description.trim();
   pin.altText = fields.altText.trim();
   pin.linkUrl = fields.linkUrl.trim() || null;
+  if (pin.linkUrl && isAmazonUrl(pin.linkUrl)) adoptTrackingIdFromUrl(db, pin.linkUrl);
   pin.boardId = fields.boardId || null;
   pin.keywords = Array.from(new Set(fields.keywords.split(",").map((k) => k.trim().toLowerCase()).filter(Boolean))).slice(0, 12);
   pin.updatedAt = new Date().toISOString();
@@ -496,6 +499,25 @@ export async function resetDemoAction(): Promise<ActionResult> {
 
 // ── Amazon Associates ───────────────────────────────────────────────────────
 
+/**
+ * Always-connected Tracking ID: when the owner pastes one of THEIR tagged
+ * Amazon links anywhere (Add Product, pin link) and no Tracking ID is saved
+ * yet, that link's tag becomes the workspace Tracking ID — saved once,
+ * applied everywhere from then on. Never overwrites an existing saved ID.
+ */
+function adoptTrackingIdFromUrl(
+  db: ReturnType<typeof getDb>,
+  url: string | null | undefined,
+): string | null {
+  if (!url || db.amazon.trackingId) return db.amazon.trackingId || null;
+  const tag = extractTag(url);
+  if (!tag || validateTrackingId(tag)) return null;
+  db.amazon.trackingId = tag;
+  db.amazon.enabled = true;
+  audit(db, "amazon.tracking_adopted_from_link", "system", "amazon", { source: "pasted_link" });
+  return tag;
+}
+
 export async function saveAmazonSettingsAction(input: {
   enabled: boolean;
   trackingId: string;
@@ -505,12 +527,14 @@ export async function saveAmazonSettingsAction(input: {
 }): Promise<ActionResult> {
   const db = getDb();
   const trackingId = input.trackingId.trim();
-  if (input.enabled) {
+  if (trackingId) {
     const err = validateTrackingId(trackingId);
     if (err) return { ok: false, message: `Tracking ID: ${err} Find yours in Associates Central → Account Settings → Manage Tracking IDs.` };
   }
+  // Always-connected rule: saving a Tracking ID turns tagging ON everywhere.
+  const enabled = Boolean(trackingId);
   db.amazon = {
-    enabled: input.enabled,
+    enabled,
     trackingId,
     marketplace: input.marketplace || "www.amazon.in",
     disclosureEnabled: input.disclosureEnabled,
@@ -521,22 +545,45 @@ export async function saveAmazonSettingsAction(input: {
     p.affiliateUrl = buildAffiliateUrl({
       marketplace: p.marketplace,
       asin: p.asin,
-      trackingId: input.enabled ? trackingId : null,
+      trackingId: trackingId || null,
     });
     p.updatedAt = new Date().toISOString();
   }
+  // Re-tag existing pins immediately so Ready-to-Post/Agent always show
+  // the owner's link — no re-running anything needed.
+  let pinsRetagged = 0;
+  if (trackingId) {
+    const nowIso = new Date().toISOString();
+    for (const pin of db.pins) {
+      if (!pin.linkUrl || !isAmazonUrl(pin.linkUrl)) continue;
+      const product = pin.affiliateProductId
+        ? db.affiliateProducts.find((p) => p.id === pin.affiliateProductId)
+        : undefined;
+      pin.linkUrl = product
+        ? buildAffiliateUrl({
+            marketplace: product.marketplace,
+            asin: product.asin,
+            trackingId,
+            subId: `pinpilot-${product.slug.slice(0, 24)}`,
+          })
+        : applyTagToUrl(pin.linkUrl, trackingId);
+      pin.updatedAt = nowIso;
+      pinsRetagged++;
+    }
+  }
   audit(db, "amazon.settings_saved", "system", "amazon", {
-    enabled: input.enabled,
+    enabled,
+    pinsRetagged,
     marketplace: db.amazon.marketplace,
     disclosureEnabled: db.amazon.disclosureEnabled,
   });
   saveDb(db);
-  refresh("/settings", "/affiliate", "/generate", "/");
+  refresh("/settings", "/affiliate", "/generate", "/studio", "/");
   return {
     ok: true,
-    message: input.enabled
-      ? `Amazon affiliate tagging ON with tag “${trackingId}” (${db.amazon.marketplace}). New pins/products use it automatically.`
-      : "Amazon settings saved (tagging off — links carry no tag until you enable it).",
+    message: enabled
+      ? `Connected ✓ Your Tracking ID “${trackingId}” is now always applied — ${db.affiliateProducts.length} product link(s) and ${pinsRetagged} existing post link(s) tagged with your ID. New pins/products use it automatically.`
+      : "Amazon settings saved. Paste your Tracking ID here — or paste any of your tagged Amazon links in Research / on a pin — once, and it stays connected everywhere.",
   };
 }
 
@@ -548,12 +595,25 @@ export async function addAffiliateProductAction(input: {
   categoryId?: string | null;
 }): Promise<ActionResult> {
   const db = getDb();
-  const asin = extractAsin(input.asinOrUrl || "");
+  // Resolve owner-pasted short links (amzn.to) and adopt their tag, if any:
+  // pasting YOUR tagged affiliate link connects it everywhere, once.
+  let asinOrUrl = (input.asinOrUrl || "").trim();
+  try {
+    const u = new URL(asinOrUrl);
+    if (u.hostname === "amzn.to") {
+      const res = await fetch(u.toString(), { redirect: "follow", signal: AbortSignal.timeout(10000) });
+      if (res.url) asinOrUrl = res.url;
+    }
+  } catch {
+    // keep the pasted text as-is
+  }
+  adoptTrackingIdFromUrl(db, asinOrUrl);
+  const asin = extractAsin(asinOrUrl);
   if (!asin) {
     return { ok: false, message: "Could not find an ASIN. Paste the full Amazon product URL (…/dp/XXXXXXXXXX) or the 10-character ASIN." };
   }
   const settings = db.amazon;
-  const marketplace = marketplaceOf(input.asinOrUrl, settings.marketplace);
+  const marketplace = marketplaceOf(asinOrUrl, settings.marketplace);
   const name = input.name.trim() || `Amazon product ${asin}`;
   let slug = slugify(name);
   let n = 2;
@@ -569,7 +629,7 @@ export async function addAffiliateProductAction(input: {
     affiliateUrl: buildAffiliateUrl({
       marketplace,
       asin,
-      trackingId: settings.enabled ? settings.trackingId : null,
+      trackingId: settings.trackingId || null,
     }),
     imageUrl: input.imageUrl?.trim() ? input.imageUrl.trim() : null,
     blurb: input.blurb?.trim() ? input.blurb.trim() : null,
@@ -580,8 +640,8 @@ export async function addAffiliateProductAction(input: {
   db.affiliateProducts.unshift(product);
   audit(db, "amazon.product_added", "affiliate_product", product.id, { asin, marketplace });
   saveDb(db);
-  refresh("/affiliate", "/generate", "/settings");
-  return { ok: true, message: `Product added. Landing page: /p/${product.slug}${settings.enabled ? " · tagged link ready" : " · add your tracking ID in Settings to earn commission"}` };
+  refresh("/affiliate", "/generate", "/settings", "/studio");
+  return { ok: true, message: `Product added. Landing page: /p/${product.slug}${settings.trackingId ? " · YOUR affiliate link connected ✓" : " · paste a tagged Amazon link or add your Tracking ID in Settings — it then stays connected everywhere"}` };
 }
 
 export async function deleteAffiliateProductAction(productId: string): Promise<ActionResult> {
@@ -634,7 +694,7 @@ export async function convertPinLinkAction(pinId: string): Promise<ActionResult>
   if (!pin.linkUrl || !isAmazonUrl(pin.linkUrl)) {
     return { ok: false, message: "This pin's link isn't an Amazon URL. Paste an Amazon product URL in Destination link, Save, then convert." };
   }
-  if (!db.amazon.enabled || !db.amazon.trackingId) {
+  if (!db.amazon.trackingId) {
     return { ok: false, message: "No Amazon tracking ID configured. Add it in Settings → Amazon Associates first." };
   }
   const asin = extractAsin(pin.linkUrl);
@@ -936,7 +996,6 @@ export async function runStudioAgentAction(input: {
       // Link repair: if the owner's Tracking ID is saved now but this pin's
       // Amazon link predates it (untagged), rebuild it with their tag.
       if (
-        db.amazon.enabled &&
         db.amazon.trackingId &&
         existing.linkUrl &&
         isAmazonUrl(existing.linkUrl) &&

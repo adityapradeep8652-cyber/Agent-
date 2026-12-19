@@ -12,8 +12,8 @@ export const dynamic = "force-dynamic";
 
 export default function StudioPage() {
   const db = getDb();
-  const trackingConfigured = Boolean(db.amazon.enabled && db.amazon.trackingId);
-  const trackingId = db.amazon.enabled && db.amazon.trackingId ? db.amazon.trackingId : null;
+  const trackingConfigured = Boolean(db.amazon.trackingId);
+  const trackingId = db.amazon.trackingId || null;
 
   const categories = CATEGORIES.map((c) => ({
     id: c.id,
