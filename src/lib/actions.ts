@@ -8,12 +8,14 @@ import {
   buildAffiliateUrl,
   canonicalProductUrl,
   extractAsin,
+  hasTag,
   isAmazonUrl,
   marketplaceOf,
   slugify,
   validateTrackingId,
   withDisclosure,
 } from "./amazon";
+import { rankProductsForAgent } from "./agent";
 import { parseAmazonReport } from "./amazonReport";
 import { createPinsFromBrief, regenerateCopyForPin, regenerateImageForPin } from "./ai";
 import { invalidateApproval, nextRunForRule, runAutomationTick } from "./automation";
@@ -811,10 +813,10 @@ export async function createFirstPinAction(): Promise<ActionResult> {
  * the pin then flows through the same review/library pipeline. Manual
  * publishing only: this never posts to Pinterest by itself.
  */
-export async function generateStudioPinAction(productId: string): Promise<ActionResult> {
-  const db = getDb();
-  const product = db.affiliateProducts.find((p) => p.id === productId);
-  if (!product) return { ok: false, message: "Product not found. Add it in Research first." };
+type StudioProduct = ReturnType<typeof getDb>["affiliateProducts"][number];
+
+/** Builds one studio pin for a product (image + copy + tagged link + board). */
+async function createStudioPinForProduct(db: ReturnType<typeof getDb>, product: StudioProduct) {
   const category = getCategory(product.categoryId);
   const dept = category ? getDepartment(category.departmentId) : null;
   const board =
@@ -839,12 +841,18 @@ export async function generateStudioPinAction(productId: string): Promise<Action
     },
     actor(db),
   );
-  const pin = created[0];
+  return created[0];
+}
+
+export async function generateStudioPinAction(productId: string): Promise<ActionResult> {
+  const db = getDb();
+  const product = db.affiliateProducts.find((p) => p.id === productId);
+  if (!product) return { ok: false, message: "Product not found. Add it in Research first." };
+  const pin = await createStudioPinForProduct(db, product);
   if (!pin) return { ok: false, message: "Could not generate the post package. Try again." };
   audit(db, "studio.pin_generated", "pin", pin.id, {
     product: product.id,
     asin: product.asin,
-    board: board?.name || null,
     demo: product.id.startsWith("prod-seed-"),
   });
   saveDb(db);
@@ -889,4 +897,94 @@ export async function setPinImagePromptAction(pinId: string, prompt: string): Pr
   saveDb(db);
   refresh("/studio", "/pins");
   return { ok: true, message: "Image prompt saved. Tap “Regenerate image” to use it." };
+}
+
+/**
+ * Studio Agent: researches the saved product catalogue for a keyword /
+ * category, attaches the owner's saved affiliate link (built by the
+ * generator from the once-saved Tracking ID), and creates ready-to-post
+ * packages. Manual publishing only — the agent never posts to Pinterest
+ * and never browses Amazon (no scraping; live Creators API when eligible).
+ */
+export async function runStudioAgentAction(input: {
+  query: string;
+  categoryId: string;
+  count: number;
+}): Promise<ActionResult> {
+  const db = getDb();
+  const wanted = Math.max(1, Math.min(15, Math.floor(input.count) || 1));
+  const picks = rankProductsForAgent(db.affiliateProducts, {
+    query: input.query,
+    categoryId: input.categoryId || null,
+  });
+  if (!picks.length) {
+    return {
+      ok: false,
+      message: "Agent found no matching saved products. Add products in Research first (manual import is free) — the agent researches your saved catalogue; it cannot browse Amazon live and never scrapes.",
+    };
+  }
+  const createdIds: string[] = [];
+  let skipped = 0;
+  let repaired = 0;
+  let verified = 0;
+  for (const pick of picks) {
+    if (createdIds.length >= wanted) break;
+    const existing = db.pins.find(
+      (p) => p.affiliateProductId === pick.product.id && p.status !== "rejected" && !p.manualPublishedAt,
+    );
+    if (existing) {
+      // Link repair: if the owner's Tracking ID is saved now but this pin's
+      // Amazon link predates it (untagged), rebuild it with their tag.
+      if (
+        db.amazon.enabled &&
+        db.amazon.trackingId &&
+        existing.linkUrl &&
+        isAmazonUrl(existing.linkUrl) &&
+        !hasTag(existing.linkUrl)
+      ) {
+        existing.linkUrl = buildAffiliateUrl({
+          marketplace: pick.product.marketplace,
+          asin: pick.product.asin,
+          trackingId: db.amazon.trackingId,
+          subId: `pinpilot-${pick.product.slug.slice(0, 24)}`,
+        });
+        existing.updatedAt = new Date().toISOString();
+        repaired++;
+        verified++;
+      }
+      skipped++;
+      continue;
+    }
+    const pin = await createStudioPinForProduct(db, pick.product);
+    if (!pin) continue;
+    createdIds.push(pin.id);
+    if (pin.linkUrl && hasTag(pin.linkUrl)) verified++;
+    audit(db, "studio.agent_built_pin", "pin", pin.id, {
+      product: pick.product.id,
+      asin: pick.product.asin,
+      reasons: pick.reasons,
+    });
+  }
+  audit(db, "studio.agent_run", "agent", "studio", {
+    query: input.query,
+    categoryId: input.categoryId || null,
+    researched: picks.length,
+    created: createdIds.length,
+    repaired,
+    skipped,
+    verifiedLinks: verified,
+  });
+  saveDb(db);
+  refresh("/studio", "/pins");
+  if (!createdIds.length) {
+    return {
+      ok: true,
+      message: `Agent researched ${picks.length} matching product(s) but all ${skipped} best pick(s) already have a post in your library. Open Pin Library — or change the keyword/category and run again.`,
+    };
+  }
+  return {
+    ok: true,
+    message: `Agent finished ✓ Researched ${picks.length} product(s) → built ${createdIds.length} new post package(s), tagged ${repaired} existing link(s) with your Tracking ID (${verified} verified affiliate link(s) total), skipped ${skipped} already in library. Scroll to Pin Library → open a post → COPY COMPLETE PIN PACKAGE → post manually.`,
+    id: createdIds[0],
+  };
 }

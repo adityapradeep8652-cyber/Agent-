@@ -1,9 +1,11 @@
 import { ClipboardList } from "lucide-react";
+import { AgentPanel } from "@/components/AgentPanel";
 import { StudioLibrary, type StudioLibraryItem } from "@/components/StudioLibrary";
 import { StudioResearch, type ResearchProductView } from "@/components/StudioResearch";
 import { CATEGORIES, getCategory, getDepartment } from "@/lib/categories";
 import { fmtDate } from "@/lib/format";
-import { buildPinPackage, productLinkStatus, studioStatusOf } from "@/lib/studio";
+import { rankProductsForAgent } from "@/lib/agent";
+import { buildPinPackage, isDemoProduct, productLinkStatus, studioStatusOf } from "@/lib/studio";
 import { getDb } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
@@ -64,6 +66,28 @@ export default function StudioPage() {
       };
     });
 
+  const pinIdByProduct = new Map<string, string>();
+  for (const pin of db.pins) {
+    if (pin.affiliateProductId && pin.status !== "rejected" && !pinIdByProduct.has(pin.affiliateProductId)) {
+      pinIdByProduct.set(pin.affiliateProductId, pin.id);
+    }
+  }
+  const suggestions = rankProductsForAgent(db.affiliateProducts, {})
+    .slice(0, 15)
+    .map((pick) => {
+      const cat = getCategory(pick.product.categoryId);
+      return {
+        productId: pick.product.id,
+        name: pick.product.name,
+        asin: pick.product.asin,
+        categoryLabel: cat?.label || "Uncategorised",
+        boardName: cat?.suggestedBoard || "—",
+        reasons: pick.reasons,
+        demo: isDemoProduct(pick.product),
+        pinId: pinIdByProduct.get(pick.product.id) || null,
+      };
+    });
+
   return (
     <div className="space-y-8">
       <div>
@@ -73,6 +97,7 @@ export default function StudioPage() {
           <b>COPY COMPLETE PIN PACKAGE</b> → download image → publish manually on Pinterest. Search → select → generate → copy → download → post.
         </p>
       </div>
+      <AgentPanel categories={categories} suggestions={suggestions} />
       <StudioResearch products={products} categories={categories} trackingConfigured={trackingConfigured} trackingId={trackingId} />
       <StudioLibrary items={items} />
     </div>

@@ -8,6 +8,7 @@ import {
   searchProducts,
   studioStatusOf,
 } from "../src/lib/studio";
+import { sampleAffiliateProducts } from "../src/lib/store";
 import type { AffiliateProduct, Pin } from "../src/lib/types";
 
 function pinStub(overrides: Partial<Pin> = {}): Pin {
@@ -105,6 +106,16 @@ describe("buildPinPackage", () => {
     assert.ok(pkg.includes("DESTINATION LINK:\n—"));
     const descSection = pkg.split("DESCRIPTION:")[1].split("KEYWORDS:")[0];
     assert.ok(!descSection.includes("Paid link."));
+  });
+});
+
+describe("demo catalogue (agent material)", () => {
+  it("seeds exactly 15 clearly-demo records with unique ASINs", () => {
+    const seeds = sampleAffiliateProducts();
+    assert.equal(seeds.length, 15);
+    assert.ok(seeds.every((p) => isDemoProduct(p)));
+    assert.equal(new Set(seeds.map((p) => p.asin)).size, 15);
+    assert.equal(new Set(seeds.map((p) => p.id)).size, 15);
   });
 });
 
