@@ -207,7 +207,7 @@ export function PinterestPanel({
         <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-stone-600">
           <li>Create a starter pin (or use Generate / Affiliate / Automation rules).</li>
           <li>Open it, check title/description/image/board, click <b>Approve</b>.</li>
-          <li>Click <b>Publish now</b> (or schedule it) — the worker posts it to your board via the Pinterest API.</li>
+          <li>Click <b>Publish now</b> (or <b>Tomorrow 9:00 AM</b> to schedule) — the worker posts it via the Pinterest API; or use the pin page's <b>Copy &amp; Paste pack</b> to post manually for free while your app is in review.</li>
         </ol>
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <button type="button" className="btn btn-primary" disabled={creating} onClick={createStarterPin}>

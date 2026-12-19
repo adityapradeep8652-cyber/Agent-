@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   CalendarClock,
   Check,
+  Download,
   Copy,
   ImagePlus,
   Loader2,
@@ -15,7 +16,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { hasTag, isAmazonUrl } from "@/lib/amazon";
+import { hasTag, isAmazonUrl, withDisclosure } from "@/lib/amazon";
 import { formatLabel } from "@/lib/categories";
 import {
   approvePinAction,
@@ -77,6 +78,56 @@ export function PinEditor({ pin, boards, amazonConfigured = false, affiliateProd
     if (pin.status === "approved") run("schedule", () => schedulePinAction(pin.id, iso));
     else approve(iso);
   };
+
+  // ── Easy-mode helpers: schedule tomorrow + copy-&-paste post pack ──────────
+  const hashtags = keywords
+    .split(",")
+    .map((k) => "#" + k.trim().replace(/[^a-zA-Z0-9]+/g, ""))
+    .filter((h) => h.length > 1)
+    .join(" ");
+
+  function tomorrowAt9amInputValue(): string {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    d.setHours(9, 0, 0, 0);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  const scheduleTomorrow = () => {
+    const v = tomorrowAt9amInputValue();
+    setScheduleAt(v);
+    const iso = new Date(v).toISOString();
+    if (pin.status === "approved" || pin.status === "scheduled") {
+      run("schedule", () => schedulePinAction(pin.id, iso));
+    } else {
+      run("approve", () => approvePinAction(pin.id, iso));
+    }
+  };
+
+  async function copyText(label: string, text: string) {
+    if (!text.trim()) {
+      setMsg({ ok: false, text: "Nothing to copy there yet — type it above first." });
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    setMsg({ ok: true, text: `${label} copied ✓ — go to Pinterest → Create Pin → paste.` });
+  }
+
+  const packDescription = () => withDisclosure(description, { enabled: isAmazonUrl(linkUrl) });
+  const packEverything = () =>
+    [title.trim(), packDescription(), hashtags, linkUrl.trim()].filter(Boolean).join("\n\n");
 
   return (
     <div className="grid gap-6 lg:grid-cols-[380px_1fr]">
@@ -262,6 +313,9 @@ export function PinEditor({ pin, boards, amazonConfigured = false, affiliateProd
             <button type="button" className="btn btn-dark btn-sm" disabled={!!busy} onClick={schedule}>
               <CalendarClock size={14} /> {pin.status === "approved" ? "Schedule pin" : "Approve & schedule"}
             </button>
+            <button type="button" className="btn btn-primary btn-sm" disabled={!!busy} onClick={scheduleTomorrow}>
+              <CalendarClock size={14} /> Tomorrow 9:00 AM
+            </button>
             <span className="hint" style={{ marginTop: 0 }}>
               {pin.scheduledAt && pin.status === "scheduled" ? `Currently scheduled: ${fmtDateFull(pin.scheduledAt)}` : "Leave empty and use Publish now when ready."}
             </span>
@@ -280,6 +334,35 @@ export function PinEditor({ pin, boards, amazonConfigured = false, affiliateProd
             </button>
           </div>
         )}
+
+        <hr className="divider my-6" />
+
+        {/* Easy manual posting pack — the free way while the API app is in review */}
+        <h3 className="font-extrabold">Easy post on Pinterest — copy &amp; paste (free manual way)</h3>
+        <p className="mt-1 text-sm text-stone-500">
+          No API needed: download the image, open Pinterest → <b>Create Pin</b>, upload the image, then paste title, description and link.
+          The Amazon disclosure is added automatically when your link is an Amazon link.
+        </p>
+        <ol className="mt-2 list-decimal space-y-0.5 pl-5 text-sm text-stone-600">
+          <li>Download the pin image below (phone: long-press the image → Save).</li>
+          <li>In Pinterest, tap <b>Create</b> → <b>Pin</b> → upload the image.</li>
+          <li>Paste title, description and your Amazon link → choose the board → Publish.</li>
+        </ol>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {pin.imageUrl ? (
+            <a className="btn btn-dark btn-sm" href={pin.imageUrl} download={pin.imageUrl.split("/").pop() || "pin-image"}>
+              <Download size={14} /> Download image
+            </a>
+          ) : (
+            <span className="btn btn-ghost btn-sm" aria-disabled="true">No image to download yet</span>
+          )}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyText("Title", title)}><Copy size={14} /> Copy title</button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyText("Description", packDescription())}><Copy size={14} /> Copy description</button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyText("Hashtags", hashtags)}><Copy size={14} /> Copy hashtags</button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyText("Link", linkUrl)}><Copy size={14} /> Copy link</button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => copyText("Everything", packEverything())}><Copy size={14} /> Copy everything</button>
+        </div>
+        <p className="hint mt-2">Copy buttons use the text exactly as shown above — click <b>Save changes</b> first if you edited anything. Paste your Amazon affiliate link (with your `tag-21` ID) in the Destination link box above; use <b>Convert to my tagged affiliate link</b> if it has no tag yet.</p>
 
         <hr className="divider my-6" />
         <div className="flex flex-wrap gap-2">
