@@ -53,3 +53,17 @@ describe("amazon utils", () => {
     assert.match(validateTrackingId("") || "", /empty/);
   });
 });
+
+import { extractTag } from "../src/lib/amazon";
+
+describe("extractTag (adopting a pasted affiliate link's Tracking ID)", () => {
+  it("extracts tag= from a full affiliate URL", () => {
+    assert.equal(extractTag("https://www.amazon.in/dp/B0C1234567?tag=student-21&ascsubid=x"), "student-21");
+  });
+  it("returns null when there is no tag or the URL is invalid", () => {
+    assert.equal(extractTag("https://www.amazon.in/dp/B0C1234567"), null);
+    assert.equal(extractTag("not a url"), null);
+    assert.equal(extractTag(null), null);
+    assert.equal(extractTag(""), null);
+  });
+});

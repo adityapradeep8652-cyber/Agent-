@@ -15,6 +15,7 @@ export function ReviewQueue({ pins, boards }: { pins: Pin[]; boards: Board[] }) 
   const router = useRouter();
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
+  const [dept, setDept] = useState("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -27,6 +28,7 @@ export function ReviewQueue({ pins, boards }: { pins: Pin[]; boards: Board[] }) 
 
   const visible = pins.filter((p) => {
     if (filter !== "all" && p.status !== filter) return false;
+    if (dept !== "all" && p.taxonomy?.departmentId !== dept) return false;
     if (query) {
       const q = query.toLowerCase();
       const hay = `${p.title} ${p.description} ${p.keywords.join(" ")} ${p.ai.topic}`.toLowerCase();
@@ -71,7 +73,18 @@ export function ReviewQueue({ pins, boards }: { pins: Pin[]; boards: Board[] }) 
             {t.label} {counts[t.value] ? `· ${counts[t.value]}` : ""}
           </button>
         ))}
-        <label className="relative ml-auto w-full sm:w-64">
+        <select
+          className="select w-full sm:w-52"
+          value={dept}
+          onChange={(e) => setDept(e.target.value)}
+          aria-label="Filter by department"
+        >
+          <option value="all">All departments</option>
+          <option value="fashion">Women's & Girls' Fashion</option>
+          <option value="tech">Technology & Gadgets</option>
+          <option value="lifestyle">Lifestyle & Organization</option>
+        </select>
+        <label className="relative w-full sm:w-64">
           <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-stone-400" />
           <input className="input" style={{ paddingLeft: "2rem" }} placeholder="Search pins…" value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>

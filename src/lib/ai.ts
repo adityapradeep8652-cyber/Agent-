@@ -3,7 +3,7 @@ import { writeFileSync } from "fs";
 import path from "path";
 import { applyTagToUrl, buildAffiliateUrl, isAmazonUrl, withDisclosure } from "./amazon";
 import { ensureGeneratedImage, generatedDir, getDb, ownerId, saveDb, audit } from "./store";
-import { mockPinSvg } from "./image";
+import { mockPinSvg, renderPinPng } from "./image";
 import { formatLabel, getCategory, getDepartment } from "./categories";
 import type { GenerateBrief, ImageAsset, Pin } from "./types";
 
@@ -187,6 +187,8 @@ export async function generateImageAsset(input: {
   keywords: string[];
   style?: string;
   seed: number;
+  /** Real product photo (owner-supplied URL) to feature in the pin image. */
+  productImageUrl?: string | null;
 }): Promise<ImageAsset> {
   const id = `asset-${randomUUID().slice(0, 12)}`;
   const now = new Date().toISOString();
@@ -234,6 +236,26 @@ export async function generateImageAsset(input: {
     }
   }
 
+  // Prefer a clear 1000×1500 PNG (Pinterest-ready; uses the real product
+  // photo when one was supplied). SVG template remains the fallback.
+  const png = await renderPinPng({
+    title: input.title,
+    topic: input.topic,
+    keywords: input.keywords,
+    seed: input.seed,
+    productImageUrl: input.productImageUrl || undefined,
+  });
+  if (png) {
+    const pngFile = `${id}.png`;
+    writeFileSync(path.join(generatedDir(), pngFile), png);
+    return {
+      id, userId: ownerId(), kind: "mock_generated", provider: "mock", model: "pinpilot-png-v1",
+      prompt: `${input.topic} (${input.style || "default style"})`,
+      url: `/generated/${pngFile}`, mime: "image/png", width: 1000, height: 1500,
+      sizeBytes: png.length, createdAt: now,
+    };
+  }
+
   const filename = `${id}.svg`;
   ensureGeneratedImage(filename, mockPinSvg({ title: input.title, topic: input.topic, keywords: input.keywords, seed: input.seed }));
   return {
@@ -269,13 +291,13 @@ export async function createPinsFromBrief(
         linkUrl = buildAffiliateUrl({
           marketplace: product.marketplace,
           asin: product.asin,
-          trackingId: db.amazon?.enabled ? db.amazon.trackingId : null,
+          trackingId: db.amazon?.trackingId || null,
           subId: `pinpilot-${product.slug.slice(0, 24)}-${i + 1}`,
         });
       } else if (product) {
         linkUrl = `/p/${product.slug}`;
       }
-    } else if (brief.applyAmazonTag && linkUrl && isAmazonUrl(linkUrl) && db.amazon?.enabled && db.amazon.trackingId) {
+    } else if (brief.applyAmazonTag && linkUrl && isAmazonUrl(linkUrl) && db.amazon?.trackingId) {
       linkUrl = applyTagToUrl(linkUrl, db.amazon.trackingId, `pinpilot-${brief.niche || "pin"}-${batchId}-${i + 1}`);
     }
     const isAmazonDest =
@@ -294,6 +316,9 @@ export async function createPinsFromBrief(
       keywords: copy.keywords,
       style: brief.imageStyle,
       seed: Date.now() % 100000 + i * 131,
+      productImageUrl: brief.affiliateProductId
+        ? db.affiliateProducts.find((p) => p.id === brief.affiliateProductId)?.imageUrl || null
+        : null,
     });
     db.imageAssets.unshift(asset);
     const now = new Date().toISOString();
@@ -396,6 +421,9 @@ export async function regenerateImageForPin(pinId: string): Promise<Pin | null> 
     topic: pin.ai.topic,
     keywords: pin.keywords,
     seed: Date.now() % 100000,
+    productImageUrl: pin.affiliateProductId
+      ? db.affiliateProducts.find((p) => p.id === pin.affiliateProductId)?.imageUrl || null
+      : null,
   });
   db.imageAssets.unshift(asset);
   pin.imageAssetId = asset.id;

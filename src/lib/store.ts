@@ -139,6 +139,39 @@ export function sampleAffiliateProducts(): Db["affiliateProducts"] {
       createdAt: now,
       updatedAt: now,
     },
+    ...[
+      ["prod-seed-3", "Demo pick — Women's daily kurti set", "fashion-daily-wear"],
+      ["prod-seed-4", "Demo pick — Party & festive outfit idea", "fashion-party-wear"],
+      ["prod-seed-5", "Demo pick — Festive jewellery set", "fashion-jewellery"],
+      ["prod-seed-6", "Demo pick — Women's fashion watch", "fashion-watches"],
+      ["prod-seed-7", "Demo pick — Everyday sling bag", "fashion-bags-accessories"],
+      ["prod-seed-8", "Demo pick — Comfortable daily footwear", "fashion-footwear"],
+      ["prod-seed-9", "Demo pick — Girls' everyday fashion idea", "fashion-girls"],
+      ["prod-seed-10", "Demo pick — Useful phone accessory", "tech-phone-accessories"],
+      ["prod-seed-11", "Demo pick — Useful everyday gadget", "tech-gadgets"],
+      ["prod-seed-12", "Demo pick — Desk accessory upgrade", "tech-desk"],
+      ["prod-seed-13", "Demo pick — Room decoration accent", "lifestyle-room-decoration"],
+      ["prod-seed-14", "Demo pick — Study setup accessory", "lifestyle-study-setups"],
+      ["prod-seed-15", "Demo pick — Home organization helper", "lifestyle-home-organization"],
+    ].map(([id, name, categoryId], i) => {
+      const n = String(i + 3).padStart(4, "0");
+      const asin = `B0DEMO${n}`;
+      return {
+        id,
+        name,
+        slug: id,
+        asin,
+        categoryId,
+        marketplace: "www.amazon.in",
+        productUrl: `https://www.amazon.in/dp/${asin}`,
+        affiliateUrl: `https://www.amazon.in/dp/${asin}`,
+        imageUrl: null,
+        blurb: "Demo record for agent practice — replace with a real Amazon product whose details you verified on its product page.",
+        clicks: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+    }),
   ];
 }
 
@@ -147,6 +180,15 @@ function migrateDb(db: Db): boolean {
   let changed = false;
   if (!db.amazon) { db.amazon = defaultAmazonSettings(); changed = true; }
   if (!Array.isArray(db.affiliateProducts)) { db.affiliateProducts = sampleAffiliateProducts(); changed = true; }
+  // Demo-catalogue top-up: only when the catalogue is still ALL demo seeds
+  // (owner hasn't added real products) — fill to the full 15-record demo set
+  // so the Studio Agent has material to research. Real catalogues untouched.
+  if (db.affiliateProducts.length > 0 && db.affiliateProducts.every((p) => p.id.startsWith("prod-seed-"))) {
+    const have = new Set(db.affiliateProducts.map((p) => p.id));
+    for (const seed of sampleAffiliateProducts()) {
+      if (!have.has(seed.id)) { db.affiliateProducts.push(seed); changed = true; }
+    }
+  }
   if (!Array.isArray(db.amazonReportImports)) { db.amazonReportImports = []; changed = true; }
   if (!db.pinterestAppConfig) { db.pinterestAppConfig = defaultPinterestAppConfig(); changed = true; }
   if (!db.pinterestAppConfig.scopes?.length) { db.pinterestAppConfig.scopes = ["user_accounts:read", "boards:read", "boards:write", "pins:read", "pins:write"]; changed = true; }

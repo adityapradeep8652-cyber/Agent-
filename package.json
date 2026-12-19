@@ -11,13 +11,14 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "worker:tick": "node -e \"fetch(process.env.PINPILOT_BASE_URL||'http://127.0.0.1:3000','/api/worker/tick').then(r=>r.text()).then(console.log)\"",
-    "test": "tsx --test tests/amazon.test.ts tests/categories.test.ts tests/automation.test.ts tests/content.test.ts tests/costs.test.ts"
+    "test": "tsx --test tests/amazon.test.ts tests/categories.test.ts tests/automation.test.ts tests/content.test.ts tests/costs.test.ts tests/studio.test.ts tests/agent.test.ts tests/pinterest-config.test.ts"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",
     "next": "^15.3.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "sharp": "^0.35.6",
     "zod": "^3.24.0"
   },
   "devDependencies": {

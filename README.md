@@ -58,7 +58,11 @@ See [`.env.example`](.env.example) for the full list. The important switches:
 
 ## Zero-budget policy (₹0/month)
 
-PinPilot is free-first by design: local AI generation, in-process scheduling, local JSON database, official free Pinterest/Amazon programmes, and GitHub Free. Open **Costs ₹0** in the sidebar for the live cost dashboard (any usage-based paid provider shows a warning and is off unless you enable it). Full policy, stack audit and free-hosting limits: [`docs/COST_POLICY.md`](docs/COST_POLICY.md). — enter App ID/Secret/Redirect URI there (secret encrypted at rest, overrides env), connect with OAuth, sync your real boards, and publish. Env vars remain a fallback for hosted deployments.
+PinPilot is free-first by design: local AI generation, in-process scheduling, local JSON database, official free Pinterest/Amazon programmes, and GitHub Free. Open **Costs ₹0** in the sidebar for the live cost dashboard (any usage-based paid provider shows a warning and is off unless you enable it). Full policy, stack audit and free-hosting limits:
+
+## Ready-to-Post Studio
+
+Sidebar → **Ready to Post**: research saved products by keyword/ASIN/URL (manual import + clearly-marked demo records; live Amazon Creators API only when eligible), your Tracking ID is saved once and applied automatically, then **Make Pin Package** generates image + SEO copy + tagged link + suggested board. The post page has download/regenerate/edit-prompt, per-section copy buttons, attachment of disclosure, and one big **COPY COMPLETE PIN PACKAGE** button. Posts save to the Pin Library (search + department/status filters) with studio statuses (Researching → Image generated → Content ready → Approved → Published manually). Manual publishing only — the studio never posts by itself. Full manual/API flows (Generate, Review Queue, Schedule, Pinterest API) are unchanged. [`docs/COST_POLICY.md`](docs/COST_POLICY.md). — enter App ID/Secret/Redirect URI there (secret encrypted at rest, overrides env), connect with OAuth, sync your real boards, and publish. Env vars remain a fallback for hosted deployments.
 | `PINTEREST_REDIRECT_URI` | `http://localhost:3000/api/pinterest/callback` | Must exactly match the URI registered in your Pinterest app |
 | `APP_BASE_URL` | `http://localhost:3000` | Public base URL Pinterest can fetch pin images from |
 | `AI_PROVIDER` | `mock` | `mock` (local) · `openai` (needs `OPENAI_API_KEY`) |

@@ -5,18 +5,23 @@ import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 import { revalidatePath } from "next/cache";
 import {
+  applyTagToUrl,
   buildAffiliateUrl,
   canonicalProductUrl,
   extractAsin,
+  extractTag,
+  hasTag,
   isAmazonUrl,
   marketplaceOf,
   slugify,
   validateTrackingId,
   withDisclosure,
 } from "./amazon";
+import { rankProductsForAgent } from "./agent";
 import { parseAmazonReport } from "./amazonReport";
 import { createPinsFromBrief, regenerateCopyForPin, regenerateImageForPin } from "./ai";
 import { invalidateApproval, nextRunForRule, runAutomationTick } from "./automation";
+import { getCategory, getDepartment } from "./categories";
 import { encryptSecret } from "./crypto";
 import {
   REQUIRED_SCOPES,
@@ -115,6 +120,7 @@ export async function updatePinAction(
   pin.description = fields.description.trim();
   pin.altText = fields.altText.trim();
   pin.linkUrl = fields.linkUrl.trim() || null;
+  if (pin.linkUrl && isAmazonUrl(pin.linkUrl)) adoptTrackingIdFromUrl(db, pin.linkUrl);
   pin.boardId = fields.boardId || null;
   pin.keywords = Array.from(new Set(fields.keywords.split(",").map((k) => k.trim().toLowerCase()).filter(Boolean))).slice(0, 12);
   pin.updatedAt = new Date().toISOString();
@@ -493,6 +499,25 @@ export async function resetDemoAction(): Promise<ActionResult> {
 
 // ── Amazon Associates ───────────────────────────────────────────────────────
 
+/**
+ * Always-connected Tracking ID: when the owner pastes one of THEIR tagged
+ * Amazon links anywhere (Add Product, pin link) and no Tracking ID is saved
+ * yet, that link's tag becomes the workspace Tracking ID — saved once,
+ * applied everywhere from then on. Never overwrites an existing saved ID.
+ */
+function adoptTrackingIdFromUrl(
+  db: ReturnType<typeof getDb>,
+  url: string | null | undefined,
+): string | null {
+  if (!url || db.amazon.trackingId) return db.amazon.trackingId || null;
+  const tag = extractTag(url);
+  if (!tag || validateTrackingId(tag)) return null;
+  db.amazon.trackingId = tag;
+  db.amazon.enabled = true;
+  audit(db, "amazon.tracking_adopted_from_link", "system", "amazon", { source: "pasted_link" });
+  return tag;
+}
+
 export async function saveAmazonSettingsAction(input: {
   enabled: boolean;
   trackingId: string;
@@ -502,12 +527,14 @@ export async function saveAmazonSettingsAction(input: {
 }): Promise<ActionResult> {
   const db = getDb();
   const trackingId = input.trackingId.trim();
-  if (input.enabled) {
+  if (trackingId) {
     const err = validateTrackingId(trackingId);
     if (err) return { ok: false, message: `Tracking ID: ${err} Find yours in Associates Central → Account Settings → Manage Tracking IDs.` };
   }
+  // Always-connected rule: saving a Tracking ID turns tagging ON everywhere.
+  const enabled = Boolean(trackingId);
   db.amazon = {
-    enabled: input.enabled,
+    enabled,
     trackingId,
     marketplace: input.marketplace || "www.amazon.in",
     disclosureEnabled: input.disclosureEnabled,
@@ -518,22 +545,45 @@ export async function saveAmazonSettingsAction(input: {
     p.affiliateUrl = buildAffiliateUrl({
       marketplace: p.marketplace,
       asin: p.asin,
-      trackingId: input.enabled ? trackingId : null,
+      trackingId: trackingId || null,
     });
     p.updatedAt = new Date().toISOString();
   }
+  // Re-tag existing pins immediately so Ready-to-Post/Agent always show
+  // the owner's link — no re-running anything needed.
+  let pinsRetagged = 0;
+  if (trackingId) {
+    const nowIso = new Date().toISOString();
+    for (const pin of db.pins) {
+      if (!pin.linkUrl || !isAmazonUrl(pin.linkUrl)) continue;
+      const product = pin.affiliateProductId
+        ? db.affiliateProducts.find((p) => p.id === pin.affiliateProductId)
+        : undefined;
+      pin.linkUrl = product
+        ? buildAffiliateUrl({
+            marketplace: product.marketplace,
+            asin: product.asin,
+            trackingId,
+            subId: `pinpilot-${product.slug.slice(0, 24)}`,
+          })
+        : applyTagToUrl(pin.linkUrl, trackingId);
+      pin.updatedAt = nowIso;
+      pinsRetagged++;
+    }
+  }
   audit(db, "amazon.settings_saved", "system", "amazon", {
-    enabled: input.enabled,
+    enabled,
+    pinsRetagged,
     marketplace: db.amazon.marketplace,
     disclosureEnabled: db.amazon.disclosureEnabled,
   });
   saveDb(db);
-  refresh("/settings", "/affiliate", "/generate", "/");
+  refresh("/settings", "/affiliate", "/generate", "/studio", "/");
   return {
     ok: true,
-    message: input.enabled
-      ? `Amazon affiliate tagging ON with tag “${trackingId}” (${db.amazon.marketplace}). New pins/products use it automatically.`
-      : "Amazon settings saved (tagging off — links carry no tag until you enable it).",
+    message: enabled
+      ? `Connected ✓ Your Tracking ID “${trackingId}” is now always applied — ${db.affiliateProducts.length} product link(s) and ${pinsRetagged} existing post link(s) tagged with your ID. New pins/products use it automatically.`
+      : "Amazon settings saved. Paste your Tracking ID here — or paste any of your tagged Amazon links in Research / on a pin — once, and it stays connected everywhere.",
   };
 }
 
@@ -545,12 +595,25 @@ export async function addAffiliateProductAction(input: {
   categoryId?: string | null;
 }): Promise<ActionResult> {
   const db = getDb();
-  const asin = extractAsin(input.asinOrUrl || "");
+  // Resolve owner-pasted short links (amzn.to) and adopt their tag, if any:
+  // pasting YOUR tagged affiliate link connects it everywhere, once.
+  let asinOrUrl = (input.asinOrUrl || "").trim();
+  try {
+    const u = new URL(asinOrUrl);
+    if (u.hostname === "amzn.to") {
+      const res = await fetch(u.toString(), { redirect: "follow", signal: AbortSignal.timeout(10000) });
+      if (res.url) asinOrUrl = res.url;
+    }
+  } catch {
+    // keep the pasted text as-is
+  }
+  adoptTrackingIdFromUrl(db, asinOrUrl);
+  const asin = extractAsin(asinOrUrl);
   if (!asin) {
     return { ok: false, message: "Could not find an ASIN. Paste the full Amazon product URL (…/dp/XXXXXXXXXX) or the 10-character ASIN." };
   }
   const settings = db.amazon;
-  const marketplace = marketplaceOf(input.asinOrUrl, settings.marketplace);
+  const marketplace = marketplaceOf(asinOrUrl, settings.marketplace);
   const name = input.name.trim() || `Amazon product ${asin}`;
   let slug = slugify(name);
   let n = 2;
@@ -566,7 +629,7 @@ export async function addAffiliateProductAction(input: {
     affiliateUrl: buildAffiliateUrl({
       marketplace,
       asin,
-      trackingId: settings.enabled ? settings.trackingId : null,
+      trackingId: settings.trackingId || null,
     }),
     imageUrl: input.imageUrl?.trim() ? input.imageUrl.trim() : null,
     blurb: input.blurb?.trim() ? input.blurb.trim() : null,
@@ -577,8 +640,8 @@ export async function addAffiliateProductAction(input: {
   db.affiliateProducts.unshift(product);
   audit(db, "amazon.product_added", "affiliate_product", product.id, { asin, marketplace });
   saveDb(db);
-  refresh("/affiliate", "/generate", "/settings");
-  return { ok: true, message: `Product added. Landing page: /p/${product.slug}${settings.enabled ? " · tagged link ready" : " · add your tracking ID in Settings to earn commission"}` };
+  refresh("/affiliate", "/generate", "/settings", "/studio");
+  return { ok: true, message: `Product added. Landing page: /p/${product.slug}${settings.trackingId ? " · YOUR affiliate link connected ✓" : " · paste a tagged Amazon link or add your Tracking ID in Settings — it then stays connected everywhere"}` };
 }
 
 export async function deleteAffiliateProductAction(productId: string): Promise<ActionResult> {
@@ -631,7 +694,7 @@ export async function convertPinLinkAction(pinId: string): Promise<ActionResult>
   if (!pin.linkUrl || !isAmazonUrl(pin.linkUrl)) {
     return { ok: false, message: "This pin's link isn't an Amazon URL. Paste an Amazon product URL in Destination link, Save, then convert." };
   }
-  if (!db.amazon.enabled || !db.amazon.trackingId) {
+  if (!db.amazon.trackingId) {
     return { ok: false, message: "No Amazon tracking ID configured. Add it in Settings → Amazon Associates first." };
   }
   const asin = extractAsin(pin.linkUrl);
@@ -799,5 +862,193 @@ export async function createFirstPinAction(): Promise<ActionResult> {
     ok: true,
     message: "Starter pin saved as a draft. Open it, check the title/description/board, then Approve → Publish now.",
     id: pin.id,
+  };
+}
+
+// ── Ready-to-Post Studio ─────────────────────────────────────────────────────
+
+/**
+ * Creates a complete post package (image + copy + tagged affiliate link +
+ * suggested board) for a saved product, reusing the normal generator so
+ * the pin then flows through the same review/library pipeline. Manual
+ * publishing only: this never posts to Pinterest by itself.
+ */
+type StudioProduct = ReturnType<typeof getDb>["affiliateProducts"][number];
+
+/** Builds one studio pin for a product (image + copy + tagged link + board). */
+async function createStudioPinForProduct(db: ReturnType<typeof getDb>, product: StudioProduct) {
+  const category = getCategory(product.categoryId);
+  const dept = category ? getDepartment(category.departmentId) : null;
+  const namedBoards = category
+    ? db.boards.filter((b) => b.name.toLowerCase() === category.suggestedBoard.toLowerCase())
+    : [];
+  // Prefer the owner's REAL board over a same-named demo board.
+  const board =
+    namedBoards.find((b) => db.connections.some((c) => c.id === b.connectionId && c.mode !== "mock")) ||
+    namedBoards[0] ||
+    db.boards[0];
+  const keywords = category?.keywords?.length
+    ? category.keywords.slice(0, 6)
+    : product.name.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2).slice(0, 6);
+  const created = await createPinsFromBrief(
+    db,
+    {
+      topic: product.name,
+      niche: dept?.niche || "shopping",
+      keywords,
+      boardId: board?.id ?? null,
+      count: 1,
+      categoryId: product.categoryId || null,
+      format: "product_recommendation",
+      destinationType: "amazon_direct",
+      affiliateProductId: product.id,
+      applyAmazonTag: true,
+    },
+    actor(db),
+  );
+  return created[0];
+}
+
+export async function generateStudioPinAction(productId: string): Promise<ActionResult> {
+  const db = getDb();
+  const product = db.affiliateProducts.find((p) => p.id === productId);
+  if (!product) return { ok: false, message: "Product not found. Add it in Research first." };
+  const pin = await createStudioPinForProduct(db, product);
+  if (!pin) return { ok: false, message: "Could not generate the post package. Try again." };
+  audit(db, "studio.pin_generated", "pin", pin.id, {
+    product: product.id,
+    asin: product.asin,
+    demo: product.id.startsWith("prod-seed-"),
+  });
+  saveDb(db);
+  refresh("/studio", "/pins");
+  return { ok: true, message: "Post package ready ✓ Check it, copy it, post it manually.", id: pin.id };
+}
+
+/** Owner marks a studio post as published after uploading it to Pinterest manually. */
+export async function markPinPublishedManuallyAction(
+  pinId: string,
+  pinterestUrl: string,
+): Promise<ActionResult> {
+  const db = getDb();
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin) return { ok: false, message: "Pin not found." };
+  const url = (pinterestUrl || "").trim();
+  if (url) {
+    try {
+      const u = new URL(url);
+      if (!["http:", "https:"].includes(u.protocol)) throw new Error("protocol");
+    } catch {
+      return { ok: false, message: "Paste a valid Pinterest pin URL (https://www.pinterest.com/pin/…) or leave the box empty." };
+    }
+  }
+  pin.manualPublishedAt = new Date().toISOString();
+  pin.manualPinUrl = url || null;
+  audit(db, "studio.pin_published_manually", "pin", pin.id, { url: url || null });
+  saveDb(db);
+  refresh("/studio", "/pins");
+  return { ok: true, message: "Marked as published manually ✓ Saved in your library history." };
+}
+
+/** Saves the image prompt shown in the studio; Regenerate image then uses it. */
+export async function setPinImagePromptAction(pinId: string, prompt: string): Promise<ActionResult> {
+  const db = getDb();
+  const pin = db.pins.find((p) => p.id === pinId);
+  if (!pin) return { ok: false, message: "Pin not found." };
+  if (pin.status === "published") return { ok: false, message: "Published pins are read-only." };
+  pin.ai.prompt = prompt.trim() || pin.ai.prompt;
+  pin.updatedAt = new Date().toISOString();
+  audit(db, "studio.image_prompt_saved", "pin", pin.id, {});
+  saveDb(db);
+  refresh("/studio", "/pins");
+  return { ok: true, message: "Image prompt saved. Tap “Regenerate image” to use it." };
+}
+
+/**
+ * Studio Agent: researches the saved product catalogue for a keyword /
+ * category, attaches the owner's saved affiliate link (built by the
+ * generator from the once-saved Tracking ID), and creates ready-to-post
+ * packages. Manual publishing only — the agent never posts to Pinterest
+ * and never browses Amazon (no scraping; live Creators API when eligible).
+ */
+export async function runStudioAgentAction(input: {
+  query: string;
+  categoryId: string;
+  count: number;
+}): Promise<ActionResult> {
+  const db = getDb();
+  const wanted = Math.max(1, Math.min(15, Math.floor(input.count) || 1));
+  const picks = rankProductsForAgent(db.affiliateProducts, {
+    query: input.query,
+    categoryId: input.categoryId || null,
+  });
+  if (!picks.length) {
+    return {
+      ok: false,
+      message: "Agent found no matching saved products. Add products in Research first (manual import is free) — the agent researches your saved catalogue; it cannot browse Amazon live and never scrapes.",
+    };
+  }
+  const createdIds: string[] = [];
+  let skipped = 0;
+  let repaired = 0;
+  let verified = 0;
+  for (const pick of picks) {
+    if (createdIds.length >= wanted) break;
+    const existing = db.pins.find(
+      (p) => p.affiliateProductId === pick.product.id && p.status !== "rejected" && !p.manualPublishedAt,
+    );
+    if (existing) {
+      // Link repair: if the owner's Tracking ID is saved now but this pin's
+      // Amazon link predates it (untagged), rebuild it with their tag.
+      if (
+        db.amazon.trackingId &&
+        existing.linkUrl &&
+        isAmazonUrl(existing.linkUrl) &&
+        !hasTag(existing.linkUrl)
+      ) {
+        existing.linkUrl = buildAffiliateUrl({
+          marketplace: pick.product.marketplace,
+          asin: pick.product.asin,
+          trackingId: db.amazon.trackingId,
+          subId: `pinpilot-${pick.product.slug.slice(0, 24)}`,
+        });
+        existing.updatedAt = new Date().toISOString();
+        repaired++;
+        verified++;
+      }
+      skipped++;
+      continue;
+    }
+    const pin = await createStudioPinForProduct(db, pick.product);
+    if (!pin) continue;
+    createdIds.push(pin.id);
+    if (pin.linkUrl && hasTag(pin.linkUrl)) verified++;
+    audit(db, "studio.agent_built_pin", "pin", pin.id, {
+      product: pick.product.id,
+      asin: pick.product.asin,
+      reasons: pick.reasons,
+    });
+  }
+  audit(db, "studio.agent_run", "agent", "studio", {
+    query: input.query,
+    categoryId: input.categoryId || null,
+    researched: picks.length,
+    created: createdIds.length,
+    repaired,
+    skipped,
+    verifiedLinks: verified,
+  });
+  saveDb(db);
+  refresh("/studio", "/pins");
+  if (!createdIds.length) {
+    return {
+      ok: true,
+      message: `Agent researched ${picks.length} matching product(s) but all ${skipped} best pick(s) already have a post in your library. Open Pin Library — or change the keyword/category and run again.`,
+    };
+  }
+  return {
+    ok: true,
+    message: `Agent finished ✓ Researched ${picks.length} product(s) → built ${createdIds.length} new post package(s), tagged ${repaired} existing link(s) with your Tracking ID (${verified} verified affiliate link(s) total), skipped ${skipped} already in library. Scroll to Pin Library → open a post → COPY COMPLETE PIN PACKAGE → post manually.`,
+    id: createdIds[0],
   };
 }

@@ -49,8 +49,8 @@ export function AmazonSettingsPanel({ initial }: { initial: AmazonSettings }) {
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <div>
           <label className="label" htmlFor="am-tag">Tracking ID</label>
-          <input id="am-tag" className="input font-mono" placeholder="yourname-21" value={trackingId} onChange={(e) => setTrackingId(e.target.value)} disabled={!enabled} />
-          <p className="hint">From Associates Central. One main tag for this site is enough; PinPilot separates campaigns with ascsubid.</p>
+          <input id="am-tag" className="input font-mono" placeholder="yourname-21" value={trackingId} onChange={(e) => { setTrackingId(e.target.value); if (e.target.value.trim()) setEnabled(true); }} />
+          <p className="hint">From Associates Central. Saving an ID connects it <b>everywhere automatically</b> (products, pins, agent) — or simply paste any of your tagged Amazon links in Research / on a pin and PinPilot remembers that tag for you. One main tag is enough; campaigns are separated with ascsubid.</p>
         </div>
         <div>
           <label className="label" htmlFor="am-mkt">Amazon marketplace</label>
