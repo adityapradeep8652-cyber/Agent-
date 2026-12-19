@@ -13,6 +13,7 @@ import {
   PlugZap,
   Settings,
   Sparkles,
+  Wallet,
   Workflow,
 } from "lucide-react";
 
@@ -27,6 +28,7 @@ const ITEMS = [
   { href: "/affiliate", label: "Amazon Affiliate", icon: PiggyBank },
   { href: "/automation", label: "Automation", icon: Workflow },
   { href: "/history", label: "History", icon: History },
+  { href: "/costs", label: "Costs ₹0", icon: Wallet },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
