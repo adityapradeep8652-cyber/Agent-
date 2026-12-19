@@ -1,0 +1,33 @@
+{
+  "name": "pinpilot-ai",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "worker:tick": "node -e \"fetch(process.env.PINPILOT_BASE_URL||'http://127.0.0.1:3000','/api/worker/tick').then(r=>r.text()).then(console.log)\"",
+    "test": "tsx --test tests/amazon.test.ts tests/categories.test.ts tests/automation.test.ts tests/content.test.ts tests/costs.test.ts"
+  },
+  "dependencies": {
+    "lucide-react": "^0.469.0",
+    "next": "^15.3.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.0.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "postcss": "^8.4.0",
+    "tailwindcss": "^4.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.7.0"
+  }
+}
